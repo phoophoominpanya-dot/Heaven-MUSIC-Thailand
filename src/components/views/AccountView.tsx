@@ -1,0 +1,894 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  CloudCog,
+  Disc3,
+  Heart,
+  Laptop,
+  ListMusic,
+  Mail,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Smartphone,
+  WifiOff,
+} from 'lucide-react';
+import type { CloudUserInfo } from '../../hooks/useLibrary';
+import { useI18n } from '../../i18n/useTranslation';
+import type { CloudDeviceSession, FirebaseAppletConfig } from '../../lib/firebase';
+import type { UserAccountProfile } from '../../types/music';
+
+interface AccountViewProps {
+  account: UserAccountProfile;
+  onUpdateAccount: (patch: Partial<UserAccountProfile>) => void;
+  totalPlays: number;
+  favoritesCount: number;
+  playlistsCount: number;
+  libraryCount?: number;
+  offlineCount: number;
+  cloudUser: CloudUserInfo | null;
+  cloudLoading: boolean;
+  cloudSyncing: boolean;
+  cloudLastSyncedAt: number | null;
+  cloudError: string | null;
+  cloudDevices: CloudDeviceSession[];
+  cloudConfigInfo: {
+    config: FirebaseAppletConfig;
+    isCustom: boolean;
+    isConfigured: boolean;
+  };
+  onSignInGoogle: () => Promise<void>;
+  onSignInWithEmail: (
+    email: string,
+    password: string,
+    mode: 'signin' | 'signup',
+    displayName?: string
+  ) => Promise<void>;
+  onSignOutCloud: () => Promise<void>;
+  onForceCloudSync: () => Promise<void>;
+  onRevokeCloudDevice: (deviceId: string) => Promise<void>;
+  onSaveCustomCloudConfig: (config: FirebaseAppletConfig) => void;
+  onResetCustomCloudConfig: () => void;
+}
+
+const ACCENT_SWATCHES = [
+  { label: 'Rose', value: '#f43f5e' },
+  { label: 'Violet', value: '#8b5cf6' },
+  { label: 'Blue', value: '#3b82f6' },
+  { label: 'Emerald', value: '#10b981' },
+  { label: 'Amber', value: '#f59e0b' },
+];
+
+function formatFirebaseAuthError(err: unknown, lang: 'th' | 'en'): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (raw.includes('auth/popup-blocked')) {
+    return lang === 'en'
+      ? 'Browser blocked the sign-in popup. Please allow popups and try again.'
+      : 'เบราว์เซอร์บล็อกหน้าต่างป็อปอัป กรุณาอนุญาตป็อปอัปแล้วลองอีกครั้ง';
+  }
+  if (raw.includes('auth/popup-closed-by-user')) {
+    return lang === 'en' ? 'Sign-in popup was closed before finishing.' : 'หน้าต่างเข้าสู่ระบบถูกปิดก่อนเสร็จสิ้น';
+  }
+  if (raw.includes('auth/operation-not-allowed')) {
+    return lang === 'en'
+      ? 'This sign-in provider is not enabled yet in Firebase Console Authentication.'
+      : 'ผู้ให้บริการนี้ยังไม่ได้เปิดใช้งานใน Firebase Console (Authentication -> Sign-in method)';
+  }
+  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+    return lang === 'en' ? 'Incorrect email or password.' : 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return lang === 'en' ? 'This email is already registered. Try signing in instead.' : 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเลือกเข้าสู่ระบบ';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return lang === 'en' ? 'Password must be at least 6 characters.' : 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
+  }
+  return raw || (lang === 'en' ? 'Authentication failed' : 'เข้าสู่ระบบไม่สำเร็จ');
+}
+
+export const AccountView: React.FC<AccountViewProps> = ({
+  account,
+  onUpdateAccount,
+  totalPlays,
+  favoritesCount,
+  playlistsCount,
+  libraryCount = 0,
+  offlineCount,
+  cloudUser,
+  cloudLoading,
+  cloudSyncing,
+  cloudLastSyncedAt,
+  cloudError,
+  cloudDevices,
+  cloudConfigInfo,
+  onSignInGoogle,
+  onSignInWithEmail,
+  onSignOutCloud,
+  onForceCloudSync,
+  onRevokeCloudDevice,
+  onSaveCustomCloudConfig,
+  onResetCustomCloudConfig,
+}) => {
+  const { t, lang } = useI18n();
+  const effectiveMoodNote =
+    lang === 'en' && account.moodNote === 'พร้อมฟังเพลงคุณภาพสูงตลอดวัน'
+      ? 'Ready for high-fidelity music all day'
+      : lang === 'th' && account.moodNote === 'Ready for high-fidelity music all day'
+      ? 'พร้อมฟังเพลงคุณภาพสูงตลอดวัน'
+      : account.moodNote;
+
+  const [displayName, setDisplayName] = useState(account.displayName);
+  const [handle, setHandle] = useState(account.handle);
+  const [moodNote, setMoodNote] = useState(effectiveMoodNote);
+  const [savedToast, setSavedToast] = useState(false);
+
+  // Keep form inputs synced when Cloud Profile hydrates or language switches
+  useEffect(() => {
+    setDisplayName(account.displayName);
+    setHandle(account.handle);
+    setMoodNote(effectiveMoodNote);
+  }, [account.displayName, account.handle, effectiveMoodNote]);
+
+  // Email Auth states
+  const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authLocalError, setAuthLocalError] = useState<string | null>(null);
+
+  // Custom Cloud Config panel states
+  const [showCloudConfig, setShowCloudConfig] = useState(false);
+  const [cfgProjectId, setCfgProjectId] = useState(cloudConfigInfo.config.projectId || '');
+  const [cfgApiKey, setCfgApiKey] = useState(cloudConfigInfo.config.apiKey || '');
+  const [cfgAuthDomain, setCfgAuthDomain] = useState(cloudConfigInfo.config.authDomain || '');
+  const [cfgAppId, setCfgAppId] = useState(cloudConfigInfo.config.appId || '');
+  const [cfgDatabaseId, setCfgDatabaseId] = useState(cloudConfigInfo.config.firestoreDatabaseId || '(default)');
+  const [cfgSavedNotice, setCfgSavedNotice] = useState(false);
+
+  // Discord OAuth states
+  const [discordConnected, setDiscordConnected] = useState(false);
+  const [connectingDiscord, setConnectingDiscord] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    setCfgProjectId(cloudConfigInfo.config.projectId || '');
+    setCfgApiKey(cloudConfigInfo.config.apiKey || '');
+    setCfgAuthDomain(cloudConfigInfo.config.authDomain || '');
+    setCfgAppId(cloudConfigInfo.config.appId || '');
+    setCfgDatabaseId(cloudConfigInfo.config.firestoreDatabaseId || '(default)');
+  }, [cloudConfigInfo]);
+
+  useEffect(() => {
+    fetch('/api/auth/status', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.connected) setDiscordConnected(true);
+      })
+      .catch(() => {});
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingDiscord(false);
+        setDiscordConnected(true);
+        setOauthError(null);
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingDiscord(false);
+        setOauthError(event.data.error || 'Authentication failed');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPolling();
+    };
+  }, []);
+
+  const handleConnectDiscord = async () => {
+    setOauthError(null);
+    setConnectingDiscord(true);
+    try {
+      const res = await fetch('/api/auth/url', { credentials: 'include' });
+      if (!res.ok) throw new Error('Failed to get Discord authorization URL');
+      const { url } = (await res.json()) as { url: string };
+
+      const popup = window.open(url, 'discord_oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setConnectingDiscord(false);
+        setOauthError(
+          lang === 'en'
+            ? 'Please allow popups for this site.'
+            : 'กรุณาอนุญาตป็อปอัป (Popups) ในเบราว์เซอร์เพื่อเชื่อมต่อ'
+        );
+        return;
+      }
+      popupRef.current = popup;
+      stopPolling();
+      pollTimerRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopPolling();
+        popupRef.current = null;
+        setConnectingDiscord(false);
+        try {
+          const statusRes = await fetch('/api/auth/status', { credentials: 'include' });
+          if (statusRes.ok) {
+            const data = (await statusRes.json()) as { connected: boolean };
+            if (data.connected) setDiscordConnected(true);
+          }
+        } catch {
+          // ignore
+        }
+      }, 500);
+    } catch (err) {
+      setConnectingDiscord(false);
+      setOauthError(err instanceof Error ? err.message : 'Discord OAuth error');
+    }
+  };
+
+  const handleDisconnectDiscord = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      setDiscordConnected(false);
+    } catch {
+      setDiscordConnected(false);
+    }
+  };
+
+  const handleConnectGoogle = async () => {
+    setAuthLocalError(null);
+    try {
+      await onSignInGoogle();
+    } catch (err) {
+      setAuthLocalError(formatFirebaseAuthError(err, lang));
+    }
+  };
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailInput.includes('@') || passwordInput.length < 6) {
+      setAuthLocalError(
+        lang === 'en'
+          ? 'Please enter a valid email and a password of at least 6 characters.'
+          : 'กรุณากรอกอีเมลให้ถูกต้องและรหัสผ่านอย่างน้อย 6 ตัวอักษร'
+      );
+      return;
+    }
+    setAuthLocalError(null);
+    try {
+      await onSignInWithEmail(emailInput, passwordInput, emailMode, displayName);
+      setPasswordInput('');
+    } catch (err) {
+      setAuthLocalError(formatFirebaseAuthError(err, lang));
+    }
+  };
+
+  const handleSaveCloudConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cfgProjectId.trim() || !cfgApiKey.trim() || !cfgAuthDomain.trim() || !cfgAppId.trim()) {
+      setAuthLocalError(
+        lang === 'en'
+          ? 'Please provide projectId, apiKey, authDomain, and appId.'
+          : 'กรุณากรอก projectId, apiKey, authDomain และ appId ให้ครบถ้วน'
+      );
+      return;
+    }
+    onSaveCustomCloudConfig({
+      projectId: cfgProjectId.trim(),
+      apiKey: cfgApiKey.trim(),
+      authDomain: cfgAuthDomain.trim(),
+      appId: cfgAppId.trim(),
+      firestoreDatabaseId: cfgDatabaseId.trim() || '(default)',
+    });
+    setCfgSavedNotice(true);
+    window.setTimeout(() => setCfgSavedNotice(false), 2000);
+  };
+
+  const initials = (displayName || 'H')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  const handleSubmitProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    onUpdateAccount({
+      displayName: displayName.trim() || 'Heaven Listener',
+      handle: handle.trim() || '@listener',
+      moodNote: moodNote.trim(),
+    });
+    setSavedToast(true);
+    window.setTimeout(() => setSavedToast(false), 1800);
+  };
+
+  const combinedAuthError = authLocalError || oauthError || cloudError;
+  const lastSyncLabel = cloudLastSyncedAt
+    ? new Date(cloudLastSyncedAt).toLocaleTimeString(lang === 'en' ? 'en-US' : 'th-TH', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+
+  return (
+    <div className="space-y-6 pb-24 md:pb-16 max-w-3xl mx-auto">
+      <div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
+          {t('navAccount')}
+        </h1>
+        <p className="mt-1 text-sm text-zinc-600 dark:text-white/55">
+          {lang === 'en'
+            ? 'Google Cloud cross-device sync, connected accounts, playback stats, and profile'
+            : 'เชื่อมต่อ Google Cloud เพื่อซิงก์เพลย์ลิสต์ข้ามอุปกรณ์ สถิติการฟัง และโปรไฟล์ผู้ฟัง'}
+        </p>
+      </div>
+
+      {/* Profile Header Card */}
+      <div className="flex items-center gap-4 rounded-3xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-5 shadow-sm dark:shadow-none">
+        <div
+          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full overflow-hidden text-xl font-bold text-white border-2 bg-zinc-900 dark:bg-[#1b1b23]"
+          style={{ borderColor: account.accentColor }}
+        >
+          {cloudUser?.photoURL ? (
+            <img
+              src={cloudUser.photoURL}
+              alt={account.displayName}
+              className="h-full w-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            initials || 'H'
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-white truncate">
+              {account.displayName}
+            </h2>
+            {cloudUser && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                <Cloud size={12} />
+                {lang === 'en' ? 'Cloud Synced' : 'ซิงก์คลาวด์แล้ว'}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-zinc-500 dark:text-white/55 truncate">
+            {cloudUser?.email || account.handle}
+          </p>
+          {effectiveMoodNote && (
+            <p className="mt-1 text-xs text-zinc-700 dark:text-white/75 line-clamp-1">{effectiveMoodNote}</p>
+          )}
+        </div>
+      </div>
+
+      {/* Real Listening Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-4 shadow-sm dark:shadow-none">
+          <div className="flex items-center gap-2 text-zinc-500 dark:text-white/50 text-xs">
+            <Play size={14} /> <span>{lang === 'en' ? 'Plays' : 'เล่นแล้ว'}</span>
+          </div>
+          <p className="mt-2 font-mono-tabular text-2xl font-bold text-zinc-900 dark:text-white">{totalPlays}</p>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-4 shadow-sm dark:shadow-none">
+          <div className="flex items-center gap-2 text-zinc-500 dark:text-white/50 text-xs">
+            <Heart size={14} /> <span>{t('favorite')}</span>
+          </div>
+          <p className="mt-2 font-mono-tabular text-2xl font-bold text-zinc-900 dark:text-white">{favoritesCount}</p>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-4 shadow-sm dark:shadow-none">
+          <div className="flex items-center gap-2 text-zinc-500 dark:text-white/50 text-xs">
+            <ListMusic size={14} /> <span>{lang === 'en' ? 'Playlists' : 'เพลย์ลิสต์'}</span>
+          </div>
+          <p className="mt-2 font-mono-tabular text-2xl font-bold text-zinc-900 dark:text-white">{playlistsCount}</p>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-4 shadow-sm dark:shadow-none">
+          <div className="flex items-center gap-2 text-zinc-500 dark:text-white/50 text-xs">
+            <WifiOff size={14} /> <span>{t('savedOffline')}</span>
+          </div>
+          <p className="mt-2 font-mono-tabular text-2xl font-bold text-zinc-900 dark:text-white">{offlineCount}</p>
+        </div>
+      </div>
+
+      {/* Google Cloud Sync & Connected Accounts */}
+      <section className="rounded-3xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-5 space-y-5 shadow-sm dark:shadow-none">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
+              <Shield size={18} style={{ color: account.accentColor }} />
+              <span>{lang === 'en' ? 'Google Cloud Sync & Accounts' : 'เชื่อมต่อ Google Cloud และบัญชีผู้ใช้'}</span>
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-white/55 mt-0.5">
+              {lang === 'en'
+                ? `Real-time sync for playlists, saved library (${libraryCount}), favorites, search history, and preferences across devices via Firebase Auth & Firestore`
+                : `ซิงก์แบบเรียลไทม์ข้ามทุกอุปกรณ์ทั้งเพลย์ลิสต์ เพลงในคลัง (${libraryCount}) เพลงโปรด ประวัติค้นหา และการตั้งค่าผ่าน Firebase Auth & Firestore`}
+            </p>
+          </div>
+
+          {cloudUser && (
+            <button
+              type="button"
+              onClick={() => void onForceCloudSync()}
+              disabled={cloudSyncing}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-300 dark:border-white/15 px-3.5 text-xs font-semibold text-zinc-800 dark:text-white hover:bg-zinc-100 dark:hover:bg-white/10 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={cloudSyncing ? 'animate-spin' : ''} />
+              <span>{cloudSyncing ? (lang === 'en' ? 'Syncing...' : 'กำลังซิงก์...') : lang === 'en' ? 'Sync Now' : 'ซิงก์ทันที'}</span>
+            </button>
+          )}
+        </div>
+
+        {combinedAuthError && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-600 dark:text-rose-300">
+            {combinedAuthError}
+          </div>
+        )}
+
+        {/* Google Cloud & Discord Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Google Cloud / Firebase Sign-In */}
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white shadow-sm border border-zinc-200 font-bold text-red-500">
+                G
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-zinc-900 dark:text-white">Google Cloud Sync</p>
+                <p className="text-xs text-zinc-500 dark:text-white/50 truncate">
+                  {cloudUser
+                    ? cloudUser.email || cloudUser.displayName || (lang === 'en' ? 'Connected' : 'เชื่อมต่อแล้ว')
+                    : lang === 'en'
+                    ? 'Sign in with Google'
+                    : 'ลงชื่อเข้าใช้ด้วย Google'}
+                </p>
+              </div>
+            </div>
+
+            {cloudUser ? (
+              <button
+                type="button"
+                onClick={() => void onSignOutCloud()}
+                disabled={cloudLoading}
+                className="inline-flex h-9 items-center gap-1 rounded-full border border-zinc-300 dark:border-white/20 px-3 text-xs font-semibold text-zinc-700 dark:text-white/80 hover:bg-zinc-200 dark:hover:bg-white/10 transition-colors shrink-0"
+              >
+                <Check size={14} className="text-emerald-500" />
+                <span>{lang === 'en' ? 'Sign out' : 'ออก'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleConnectGoogle()}
+                disabled={cloudLoading || !cloudConfigInfo.isConfigured}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-zinc-900 text-white dark:bg-white dark:text-black px-4 text-xs font-semibold hover:opacity-90 transition-opacity shrink-0 disabled:opacity-50"
+              >
+                {cloudLoading ? '...' : lang === 'en' ? 'Connect Google' : 'เชื่อมต่อ Google'}
+              </button>
+            )}
+          </div>
+
+          {/* Discord Connect */}
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#5865F2] text-white font-bold">
+                D
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-zinc-900 dark:text-white">Discord Rich Presence</p>
+                <p className="text-xs text-zinc-500 dark:text-white/50 truncate">
+                  {discordConnected ? (lang === 'en' ? 'Active & Synced' : 'เชื่อมต่อสถานะเรียบร้อย') : 'Discord OAuth'}
+                </p>
+              </div>
+            </div>
+
+            {discordConnected ? (
+              <button
+                type="button"
+                onClick={handleDisconnectDiscord}
+                className="inline-flex h-9 items-center gap-1 rounded-full border border-zinc-300 dark:border-white/20 px-3 text-xs font-semibold text-zinc-700 dark:text-white/80 hover:bg-zinc-200 dark:hover:bg-white/10 transition-colors shrink-0"
+              >
+                <Check size={14} className="text-emerald-500" />
+                <span>{lang === 'en' ? 'Disconnect' : 'ยกเลิกเชื่อมต่อ'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConnectDiscord}
+                disabled={connectingDiscord}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#5865F2] text-white px-4 text-xs font-semibold hover:bg-[#4752C4] transition-colors shrink-0"
+              >
+                {connectingDiscord ? '...' : lang === 'en' ? 'Connect Discord' : 'เชื่อมต่อ Discord'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Email & Password Cloud Sign-In / Register */}
+        <div className="rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-white">
+              <Mail size={16} className="text-zinc-500 dark:text-white/60" />
+              <span>{lang === 'en' ? 'Email & Password Cloud Account' : 'บัญชีอีเมลและรหัสผ่าน (Cloud Sync)'}</span>
+            </div>
+            {!cloudUser && (
+              <div className="inline-flex rounded-full bg-zinc-200/70 dark:bg-white/[0.06] p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('signin')}
+                  className={`rounded-full px-3 py-1 transition-colors ${
+                    emailMode === 'signin'
+                      ? 'bg-white dark:bg-[#1c1c24] text-zinc-900 dark:text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-white/60'
+                  }`}
+                >
+                  {lang === 'en' ? 'Sign In' : 'เข้าสู่ระบบ'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('signup')}
+                  className={`rounded-full px-3 py-1 transition-colors ${
+                    emailMode === 'signup'
+                      ? 'bg-white dark:bg-[#1c1c24] text-zinc-900 dark:text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-white/60'
+                  }`}
+                >
+                  {lang === 'en' ? 'Create Account' : 'สมัครใหม่'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {cloudUser ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 rounded-xl p-3">
+              <span>
+                {lang === 'en'
+                  ? `Signed in as ${cloudUser.email || cloudUser.displayName}${lastSyncLabel ? ` · Last synced ${lastSyncLabel}` : ''}`
+                  : `เชื่อมต่อบัญชี ${cloudUser.email || cloudUser.displayName} แล้ว${lastSyncLabel ? ` · ซิงก์ล่าสุด ${lastSyncLabel}` : ''}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onSignOutCloud()}
+                className="underline font-semibold hover:opacity-80"
+              >
+                {lang === 'en' ? 'Sign out' : 'ออกจากระบบ'}
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleEmailAuth} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="email"
+                  required
+                  placeholder={lang === 'en' ? 'name@example.com' : 'อีเมลของคุณ'}
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  className="h-10 w-full rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs text-zinc-900 dark:text-white focus:outline-none"
+                />
+                <input
+                  type="password"
+                  required
+                  placeholder={lang === 'en' ? 'Password (6+ chars)' : 'รหัสผ่าน (อย่างน้อย 6 ตัวอักษร)'}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="h-10 w-full rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs text-zinc-900 dark:text-white focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={cloudLoading}
+                className="h-10 w-full rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-black text-xs font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
+              >
+                {cloudLoading
+                  ? '...'
+                  : emailMode === 'signup'
+                  ? lang === 'en'
+                    ? 'Create Cloud Account'
+                    : 'สมัครสมาชิกและเปิดซิงก์คลาวด์'
+                  : lang === 'en'
+                  ? 'Sign In to Cloud'
+                  : 'เข้าสู่ระบบเพื่อซิงก์ข้อมูล'}
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Cloud Sync Configuration (Google Cloud / Firebase Project Override) */}
+        <div className="rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CloudCog size={16} className="shrink-0 text-zinc-500 dark:text-white/60" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
+                  {lang === 'en' ? 'Cloud Sync Config (Firebase)' : 'ตั้งค่าการเชื่อมต่อ Google Cloud (Firebase)'}
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-white/50 truncate font-mono-tabular">
+                  Project: {cloudConfigInfo.config.projectId} · {cloudConfigInfo.isCustom ? 'Custom' : 'Default'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCloudConfig((v) => !v)}
+              className="text-xs font-semibold text-rose-500 hover:underline shrink-0"
+            >
+              {showCloudConfig
+                ? lang === 'en'
+                  ? 'Hide'
+                  : 'ซ่อน'
+                : lang === 'en'
+                ? 'Configure'
+                : 'ดู / ตั้งค่า'}
+            </button>
+          </div>
+
+          {showCloudConfig && (
+            <form onSubmit={handleSaveCloudConfig} className="space-y-2.5 pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={cfgProjectId}
+                  onChange={(e) => setCfgProjectId(e.target.value)}
+                  placeholder="projectId"
+                  aria-label="Firebase Project ID"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs font-mono-tabular text-zinc-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={cfgAuthDomain}
+                  onChange={(e) => setCfgAuthDomain(e.target.value)}
+                  placeholder="authDomain"
+                  aria-label="Firebase Auth Domain"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs font-mono-tabular text-zinc-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={cfgApiKey}
+                  onChange={(e) => setCfgApiKey(e.target.value)}
+                  placeholder="apiKey"
+                  aria-label="Firebase API Key"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs font-mono-tabular text-zinc-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={cfgAppId}
+                  onChange={(e) => setCfgAppId(e.target.value)}
+                  placeholder="appId"
+                  aria-label="Firebase App ID"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs font-mono-tabular text-zinc-900 dark:text-white"
+                />
+              </div>
+              <input
+                type="text"
+                value={cfgDatabaseId}
+                onChange={(e) => setCfgDatabaseId(e.target.value)}
+                placeholder="firestoreDatabaseId (or (default))"
+                aria-label="Firestore Database ID"
+                className="h-9 w-full rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs font-mono-tabular text-zinc-900 dark:text-white"
+              />
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="h-9 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-black px-4 text-xs font-semibold hover:opacity-90"
+                >
+                  {lang === 'en' ? 'Save Cloud Config' : 'บันทึกการตั้งค่า Cloud'}
+                </button>
+                {cloudConfigInfo.isCustom && (
+                  <button
+                    type="button"
+                    onClick={onResetCustomCloudConfig}
+                    className="inline-flex h-9 items-center gap-1 rounded-full border border-zinc-300 dark:border-white/15 px-3.5 text-xs font-semibold text-zinc-700 dark:text-white/80"
+                  >
+                    <RotateCcw size={12} />
+                    <span>{lang === 'en' ? 'Reset Default' : 'คืนค่าเริ่มต้น'}</span>
+                  </button>
+                )}
+                {cfgSavedNotice && (
+                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    {lang === 'en' ? 'Applied!' : 'อัปเดตแล้ว'}
+                  </span>
+                )}
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+
+      {/* Connected Devices */}
+      <section className="rounded-3xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-white font-display font-semibold text-base">
+          <Laptop size={18} style={{ color: account.accentColor }} />
+          <span>{lang === 'en' ? 'Connected Devices' : 'อุปกรณ์ที่เชื่อมต่ออยู่'}</span>
+        </div>
+        <p className="text-xs text-zinc-500 dark:text-white/55">
+          {cloudUser
+            ? lang === 'en'
+              ? 'Active devices synced with your Google Cloud account'
+              : 'อุปกรณ์ทั้งหมดที่เชื่อมต่อและซิงก์เพลย์ลิสต์กับบัญชีคลาวด์ของคุณ'
+            : lang === 'en'
+            ? 'Sign in above to sync playlists and track connected devices across browsers'
+            : 'เข้าสู่ระบบด้านบนเพื่อดูอุปกรณ์ที่ซิงก์เพลย์ลิสต์และประวัติค้นหาร่วมกัน'}
+        </p>
+
+        <div className="space-y-2.5">
+          {cloudUser && cloudDevices.length > 0 ? (
+            cloudDevices.map((dev) => {
+              const isMobile = /iOS|Android/i.test(dev.platform);
+              return (
+                <div
+                  key={dev.deviceId}
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-3.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200 dark:bg-white/10 text-zinc-700 dark:text-white">
+                      {isMobile ? <Smartphone size={18} /> : <Laptop size={18} />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-zinc-900 dark:text-white truncate">{dev.name}</p>
+                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono-tabular truncate">
+                        {dev.isCurrent
+                          ? lang === 'en'
+                            ? 'Active now · Cloud Sync Enabled'
+                            : 'ใช้งานอยู่ตอนนี้ · เปิดซิงก์คลาวด์แล้ว'
+                          : `${dev.platform} · ${new Date(dev.lastActiveAtMs).toLocaleString(
+                              lang === 'en' ? 'en-US' : 'th-TH'
+                            )}`}
+                      </p>
+                    </div>
+                  </div>
+                  {dev.isCurrent ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500 dark:text-white/50 px-2.5 py-1 rounded-full bg-zinc-200/60 dark:bg-white/5 shrink-0">
+                      {lang === 'en' ? 'This Device' : 'อุปกรณ์นี้'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onRevokeCloudDevice(dev.deviceId)}
+                      className="text-xs font-medium text-rose-500 hover:underline shrink-0"
+                    >
+                      {lang === 'en' ? 'Revoke' : 'ตัดการเชื่อมต่อ'}
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          ) : (
+            <div className="flex items-center justify-between rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-3.5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200 dark:bg-white/10 text-zinc-700 dark:text-white">
+                  <Laptop size={18} />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+                    {lang === 'en' ? 'Current Browser Session' : 'เซสชันเบราว์เซอร์ปัจจุบัน'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-white/55 font-mono-tabular">
+                    {cloudUser
+                      ? lang === 'en'
+                        ? 'Registering session on Firestore...'
+                        : 'กำลังลงทะเบียนอุปกรณ์กับคลาวด์...'
+                      : lang === 'en'
+                      ? 'Local storage mode (Offline-ready)'
+                      : 'บันทึกข้อมูลบนอุปกรณ์นี้ (พร้อมใช้งานออฟไลน์)'}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500 dark:text-white/50 px-2.5 py-1 rounded-full bg-zinc-200/60 dark:bg-white/5">
+                {lang === 'en' ? 'This Device' : 'อุปกรณ์นี้'}
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Edit Profile & Accent Color */}
+      <form
+        onSubmit={handleSubmitProfile}
+        className="rounded-3xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-5 space-y-4 shadow-sm dark:shadow-none"
+      >
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-white font-display font-semibold text-base">
+          <Disc3 size={18} style={{ color: account.accentColor }} />
+          <span>{lang === 'en' ? 'Edit Profile' : 'ปรับแต่งโปรไฟล์'}</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="acc-name" className="block text-xs font-medium text-zinc-600 dark:text-white/60 mb-1.5">
+              {lang === 'en' ? 'Display Name' : 'ชื่อที่แสดง'}
+            </label>
+            <input
+              id="acc-name"
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="h-11 w-full rounded-xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200 dark:border-white/[0.1] px-3.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-white/30"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acc-handle" className="block text-xs font-medium text-zinc-600 dark:text-white/60 mb-1.5">
+              {lang === 'en' ? 'Handle' : 'ชื่อผู้ใช้'}
+            </label>
+            <input
+              id="acc-handle"
+              type="text"
+              value={handle}
+              onChange={(e) => setHandle(e.target.value)}
+              className="h-11 w-full rounded-xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200 dark:border-white/[0.1] px-3.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-white/30"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="acc-mood" className="block text-xs font-medium text-zinc-600 dark:text-white/60 mb-1.5">
+            {lang === 'en' ? 'Listening Note' : 'ข้อความสเตตัสการฟังเพลง'}
+          </label>
+          <input
+            id="acc-mood"
+            type="text"
+            value={moodNote}
+            onChange={(e) => setMoodNote(e.target.value)}
+            className="h-11 w-full rounded-xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200 dark:border-white/[0.1] px-3.5 text-sm text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-400 dark:focus:border-white/30"
+          />
+        </div>
+
+        <div>
+          <p className="text-xs font-medium text-zinc-600 dark:text-white/60 mb-2">
+            {lang === 'en' ? 'Accent Color' : 'สีเน้นแอป (Accent Color)'}
+          </p>
+          <div className="flex flex-wrap gap-2.5">
+            {ACCENT_SWATCHES.map((swatch) => {
+              const selected = account.accentColor === swatch.value;
+              return (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  onClick={() => onUpdateAccount({ accentColor: swatch.value })}
+                  aria-label={`Select ${swatch.label}`}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition-transform ${
+                    selected
+                      ? 'scale-110 border-zinc-900 dark:border-white'
+                      : 'border-transparent opacity-80 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: swatch.value }}
+                >
+                  {selected && <Check size={16} className="text-white" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-2 flex items-center gap-3">
+          <button
+            type="submit"
+            className="h-11 rounded-full px-6 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+            style={{ backgroundColor: account.accentColor }}
+          >
+            {lang === 'en' ? 'Save Profile' : 'บันทึกโปรไฟล์'}
+          </button>
+          {savedToast && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <Check size={15} /> {lang === 'en' ? 'Saved' : 'บันทึกแล้ว'}
+            </span>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+};

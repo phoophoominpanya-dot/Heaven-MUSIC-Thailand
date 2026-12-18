@@ -1,0 +1,32 @@
+{
+  "id": "./",
+  "name": "Heaven Music",
+  "short_name": "Heaven Music",
+  "description": "Heaven Music — Modern streaming web app and PWA with dynamic song-reactive UI, animated album artwork, word-by-word synced lyrics, and universal playlist import.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#09090c",
+  "theme_color": "#09090c",
+  "icons": [
+    {
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

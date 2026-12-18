@@ -1,0 +1,7 @@
+{
+  "version": "2.6.0",
+  "minSupported": "1.0.0",
+  "build": 260,
+  "releaseDate": "2026-12-18",
+  "notes": "Frameless Windows wrapper, PWA manifest update, smoother album scroll & instant playback"
+}

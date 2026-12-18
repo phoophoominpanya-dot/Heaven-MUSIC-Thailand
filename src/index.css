@@ -1,0 +1,471 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Google Sans', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Google Sans', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --heaven-accent: #f43f5e;
+    --heaven-accent-light: #fb7185;
+    --heaven-accent-soft: rgba(244, 63, 94, 0.14);
+    --heaven-accent-glow: rgba(244, 63, 94, 0.28);
+    --heaven-accent-rgb: 244, 63, 94;
+    --app-canvas: #f5f6f8;
+    --app-ink: #111318;
+  }
+
+  html.dark {
+    --app-canvas: #09090c;
+    --app-ink: #ffffff;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+    font-family: var(--font-body);
+    background-color: var(--app-canvas);
+    color: var(--app-ink);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Hide Windows / Browser system scrollbars globally while preserving smooth wheel/trackpad/touch scrolling */
+  *,
+  *::before,
+  *::after {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Battery-friendly list virtualization for long song & queue lists */
+.virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 64px;
+}
+
+/* Sleek Apple Music style range sliders */
+input[type='range'].apple-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].apple-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+}
+
+input[type='range'].apple-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 15px;
+  width: 15px;
+  border-radius: 9999px;
+  background: #ffffff;
+  margin-top: -4.5px;
+  opacity: 0;
+  transform: scale(0);
+  transition: opacity 0.15s ease, transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.15s ease;
+}
+
+input[type='range'].apple-slider:active::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--heaven-accent-light, #fb7185), 0 0 14px var(--heaven-accent, #f43f5e);
+}
+
+/* Minimal hairline volume slider */
+input[type='range'].apple-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+input[type='range'].apple-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #ffffff;
+  opacity: 0;
+  transform: scale(0);
+  transition: opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type='range'].apple-volume-slider:active::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--heaven-accent-light, #fb7185), 0 0 12px var(--heaven-accent, #f43f5e);
+}
+
+/* Tactile GPU-only button press feedback */
+.tactile-btn {
+  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+.tactile-btn:hover {
+  transform: translate3d(0, 0, 0) scale(1.04);
+}
+
+.tactile-btn:active {
+  transform: translate3d(0, 0, 0) scale(0.91);
+}
+
+/* Apple TTML Left-to-Right Soft Feathered Sweep + Progressive Pure White Neon Glow */
+.lyric-word {
+  position: relative;
+  display: inline-block;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+
+.lyric-word-neon::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: -28px;
+  padding: 28px;
+  pointer-events: none;
+  z-index: -1;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  white-space: nowrap;
+  text-shadow:
+    0 0 5px rgba(255, 255, 255, 0.52),
+    0 0 13px rgba(255, 255, 255, 0.30);
+  opacity: var(--neon-alpha, 0);
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 calc(100% * var(--neon-q, 0) - 24px * (1 - var(--neon-q, 0))),
+    transparent calc(100% * var(--neon-q, 0) + 24px)
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 calc(100% * var(--neon-q, 0) - 24px * (1 - var(--neon-q, 0))),
+    transparent calc(100% * var(--neon-q, 0) + 24px)
+  );
+}
+
+.lyric-word-sweep {
+  background-image: linear-gradient(
+    90deg,
+    #ffffff calc(var(--sweep, -30%) - 4%),
+    rgba(255, 255, 255, 0.38) calc(var(--sweep, -30%) + 30%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Slow GPU-only liquid-warp motion for blurred album cover layers */
+@keyframes ambientDriftA {
+  0% {
+    transform: translate3d(-4%, 2%, 0) scale(1.18, 1.08) rotate(-2deg) skew(-2deg, 1deg);
+  }
+  33% {
+    transform: translate3d(5%, -3%, 0) scale(1.08, 1.24) rotate(6deg) skew(5deg, -3deg);
+  }
+  66% {
+    transform: translate3d(-5%, -3%, 0) scale(1.26, 1.1) rotate(-5deg) skew(-5deg, 3deg);
+  }
+  100% {
+    transform: translate3d(-4%, 2%, 0) scale(1.18, 1.08) rotate(-2deg) skew(-2deg, 1deg);
+  }
+}
+
+@keyframes ambientDriftB {
+  0% {
+    transform: translate3d(4%, -2%, 0) scale(1.12, 1.22) rotate(2deg) skew(2deg, -2deg);
+  }
+  33% {
+    transform: translate3d(-5%, 3%, 0) scale(1.26, 1.1) rotate(-6deg) skew(-5deg, 3deg);
+  }
+  66% {
+    transform: translate3d(4%, 4%, 0) scale(1.08, 1.26) rotate(5deg) skew(4deg, -4deg);
+  }
+  100% {
+    transform: translate3d(4%, -2%, 0) scale(1.12, 1.22) rotate(2deg) skew(2deg, -2deg);
+  }
+}
+
+@keyframes ambientDriftMesh {
+  0% {
+    transform: translate3d(-3%, -3%, 0) scale(1.24, 1.12) rotate(-3deg) skew(-4deg, 2deg);
+  }
+  50% {
+    transform: translate3d(5%, 3%, 0) scale(1.12, 1.3) rotate(9deg) skew(6deg, -4deg);
+  }
+  100% {
+    transform: translate3d(-3%, -3%, 0) scale(1.24, 1.12) rotate(-3deg) skew(-4deg, 2deg);
+  }
+}
+
+.ambient-drift-a {
+  animation: ambientDriftA 20s ease-in-out infinite;
+}
+
+.ambient-drift-b {
+  animation: ambientDriftB 23s ease-in-out infinite;
+}
+
+.ambient-drift-mesh {
+  animation: ambientDriftMesh 26s ease-in-out infinite;
+}
+
+/* Natural 3D camera sway for living animated album artwork */
+@keyframes albumCameraSway {
+  0% {
+    transform: perspective(900px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1.03);
+  }
+  25% {
+    transform: perspective(900px) translate3d(2px, -2px, 0) rotateX(1.6deg) rotateY(-2.2deg) scale(1.055);
+  }
+  50% {
+    transform: perspective(900px) translate3d(-2px, 1px, 0) rotateX(-1.4deg) rotateY(1.8deg) scale(1.045);
+  }
+  75% {
+    transform: perspective(900px) translate3d(1px, 2px, 0) rotateX(1.1deg) rotateY(2deg) scale(1.058);
+  }
+  100% {
+    transform: perspective(900px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1.03);
+  }
+}
+
+.animate-album-sway {
+  will-change: transform;
+  animation: albumCameraSway 14s ease-in-out infinite;
+}
+
+/* Compositor-only album artwork transitions */
+.album-art-frame {
+  will-change: transform;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Smooth Page, View, Lyrics & Popover Expand/Collapse Transitions (GPU transform/opacity only) */
+@keyframes tabEnterSmooth {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-tab-enter {
+  animation: tabEnterSmooth 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pageExpandIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.955);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-page-expand {
+  animation: pageExpandIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pageZoomOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.95);
+  }
+}
+
+.animate-page-exit {
+  will-change: transform, opacity;
+  animation: pageZoomOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes viewExpandIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-view-expand {
+  will-change: transform, opacity;
+  animation: viewExpandIn 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes popoverSpringIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.93);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-popover-in {
+  will-change: transform, opacity;
+  animation: popoverSpringIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes cardEnterStagger {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-card-enter {
+  animation: cardEnterStagger 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes eqBarBounce {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  will-change: transform;
+  animation: eqBarBounce 850ms ease-in-out infinite;
+}
+
+@keyframes sheenGlide {
+  0% {
+    transform: translate3d(-130%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.2;
+  }
+  65% {
+    opacity: 0.16;
+  }
+  100% {
+    transform: translate3d(230%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-sheen-glide {
+  will-change: transform, opacity;
+  animation: sheenGlide 7.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes haloBreathe {
+  0%, 100% {
+    opacity: 0.38;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+}
+
+.animate-halo-breathe {
+  will-change: transform, opacity;
+  animation: haloBreathe 5.5s ease-in-out infinite;
+}
+
+.motion-minimal *,
+.motion-minimal *::before,
+.motion-minimal *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .album-art-frame,
+  .ambient-layer,
+  .ambient-drift-a,
+  .ambient-drift-b,
+  .ambient-drift-mesh,
+  .animate-album-sway,
+  .lyric-word,
+  .tactile-btn,
+  .animate-tab-enter,
+  .animate-page-expand,
+  .animate-page-exit,
+  .animate-view-expand,
+  .animate-popover-in,
+  .animate-card-enter,
+  .eq-bar,
+  .animate-sheen-glide,
+  .animate-halo-breathe {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}

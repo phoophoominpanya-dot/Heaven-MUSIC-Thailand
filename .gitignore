@@ -1,0 +1,65 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Production build outputs
+dist/
+dist-electron/
+build/
+dev-dist/
+out/
+
+# Native packaging & binary artifacts
+*.exe
+*.msi
+*.apk
+*.aab
+*.zip
+*.tar.gz
+
+# Environment variables & private credentials
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor & IDE configurations
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Testing & coverage
+coverage/
+.nyc_output/
+
+# Mobile & Desktop Native build outputs
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+src-tauri/target/

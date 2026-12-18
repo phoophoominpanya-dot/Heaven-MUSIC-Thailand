@@ -1,0 +1,292 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Global Helpers ---
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.-]+$');
+    }
+
+    function isValidSlug(id) {
+      return id is string && id.size() >= 1 && id.size() <= 120 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      let allowedKeys = [
+        'uid',
+        'displayName',
+        'handle',
+        'moodNote',
+        'accentColor',
+        'themeMode',
+        'language',
+        'audioQuality',
+        'onlyPinnedPlaylists',
+        'desktopOverlayEnabled',
+        'discordRpcEnabled',
+        'discordRpcFormat',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 80 &&
+        (!('handle' in data) || (data.handle is string && data.handle.size() <= 40)) &&
+        (!('moodNote' in data) || (data.moodNote is string && data.moodNote.size() <= 200)) &&
+        (!('accentColor' in data) || isValidHexColor(data.accentColor)) &&
+        (!('themeMode' in data) || data.themeMode in ['dark', 'light']) &&
+        (!('language' in data) || data.language in ['th', 'en']) &&
+        (!('audioQuality' in data) || data.audioQuality in ['auto', 'high', 'lossless']) &&
+        (!('onlyPinnedPlaylists' in data) || data.onlyPinnedPlaylists is bool) &&
+        (!('desktopOverlayEnabled' in data) || data.desktopOverlayEnabled is bool) &&
+        (!('discordRpcEnabled' in data) || data.discordRpcEnabled is bool) &&
+        (!('discordRpcFormat' in data) || data.discordRpcFormat in ['full', 'track_artist', 'minimal']) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPlaylist(data, playlistId) {
+      let requiredKeys = ['id', 'name', 'isPinned', 'trackCount', 'tracksJson', 'createdAt', 'updatedAt'];
+      let allowedKeys = [
+        'id',
+        'name',
+        'description',
+        'isPinned',
+        'trackCount',
+        'tracksJson',
+        'createdAt',
+        'updatedAtMs',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.id == playlistId &&
+        isValidSlug(data.id) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.isPinned is bool &&
+        data.trackCount is int &&
+        data.trackCount >= 0 &&
+        data.trackCount <= 500 &&
+        data.tracksJson is string &&
+        data.tracksJson.size() >= 2 &&
+        data.tracksJson.size() <= 150000 &&
+        data.createdAt is int &&
+        data.createdAt > 0 &&
+        (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs > 0)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTrackDoc(data) {
+      let allowedKeys = [
+        'id',
+        'title',
+        'artist',
+        'album',
+        'duration',
+        'artwork',
+        'source',
+        'explicit',
+        'fallbackQuery',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(['id', 'title', 'artist', 'source', 'fallbackQuery', 'updatedAt']) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 300 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 200 &&
+        data.artist is string &&
+        data.artist.size() >= 1 &&
+        data.artist.size() <= 160 &&
+        data.source is string &&
+        data.source.size() >= 1 &&
+        data.source.size() <= 24 &&
+        (!('explicit' in data) || data.explicit is bool) &&
+        data.fallbackQuery is string &&
+        data.fallbackQuery.size() <= 300 &&
+        (!('album' in data) || (data.album is string && data.album.size() <= 160)) &&
+        (!('duration' in data) || (data.duration is number && data.duration >= 0 && data.duration <= 86400)) &&
+        (!('artwork' in data) || (data.artwork is string && data.artwork.size() <= 600)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSuggestLess(data, itemKey) {
+      let allowedKeys = ['id', 'trackId', 'title', 'artist', 'updatedAtMs', 'updatedAt'];
+      return data.keys().hasAll(allowedKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.id == itemKey &&
+        isValidSlug(data.id) &&
+        data.trackId is string &&
+        data.trackId.size() >= 1 &&
+        data.trackId.size() <= 300 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 200 &&
+        data.artist is string &&
+        data.artist.size() >= 1 &&
+        data.artist.size() <= 160 &&
+        data.updatedAtMs is int &&
+        data.updatedAtMs > 0 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSearchHistory(data, entryId) {
+      let allowedKeys = ['id', 'query', 'updatedAtMs', 'updatedAt'];
+      return data.keys().hasAll(allowedKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.id == entryId &&
+        isValidSlug(data.id) &&
+        data.query is string &&
+        data.query.size() >= 1 &&
+        data.query.size() <= 120 &&
+        data.updatedAtMs is int &&
+        data.updatedAtMs > 0 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidDevice(data, deviceId) {
+      let allowedKeys = ['deviceId', 'name', 'platform', 'browser', 'lastActiveAt'];
+      return data.keys().hasAll(allowedKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.deviceId == deviceId &&
+        isValidSlug(data.deviceId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.platform is string &&
+        data.platform.size() >= 1 &&
+        data.platform.size() <= 40 &&
+        data.browser is string &&
+        data.browser.size() >= 1 &&
+        data.browser.size() <= 60 &&
+        data.lastActiveAt == request.time;
+    }
+
+    // Benign startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Root user profile & private preferences (strict owner isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId);
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'handle',
+          'moodNote',
+          'accentColor',
+          'themeMode',
+          'language',
+          'audioQuality',
+          'onlyPinnedPlaylists',
+          'desktopOverlayEnabled',
+          'discordRpcEnabled',
+          'discordRpcFormat',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /playlists/{playlistId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) &&
+          isValidSlug(playlistId) &&
+          isOwner(userId) &&
+          isValidPlaylist(request.resource.data, playlistId);
+        allow update: if isValidId(userId) &&
+          isValidSlug(playlistId) &&
+          isOwner(userId) &&
+          isValidPlaylist(request.resource.data, playlistId) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'isPinned',
+            'trackCount',
+            'tracksJson',
+            'updatedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidSlug(playlistId) && isOwner(userId);
+      }
+
+      match /favorites/{trackKey} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidSlug(trackKey) &&
+          isOwner(userId) &&
+          isValidTrackDoc(request.resource.data);
+        allow delete: if isValidId(userId) && isValidSlug(trackKey) && isOwner(userId);
+      }
+
+      match /libraryTracks/{trackKey} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidSlug(trackKey) &&
+          isOwner(userId) &&
+          isValidTrackDoc(request.resource.data);
+        allow delete: if isValidId(userId) && isValidSlug(trackKey) && isOwner(userId);
+      }
+
+      match /suggestLess/{itemKey} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidSlug(itemKey) &&
+          isOwner(userId) &&
+          isValidSuggestLess(request.resource.data, itemKey);
+        allow delete: if isValidId(userId) && isValidSlug(itemKey) && isOwner(userId);
+      }
+
+      match /searchHistory/{entryId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidSlug(entryId) &&
+          isOwner(userId) &&
+          isValidSearchHistory(request.resource.data, entryId);
+        allow delete: if isValidId(userId) && isValidSlug(entryId) && isOwner(userId);
+      }
+
+      match /devices/{deviceId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidSlug(deviceId) &&
+          isOwner(userId) &&
+          isValidDevice(request.resource.data, deviceId);
+        allow delete: if isValidId(userId) && isValidSlug(deviceId) && isOwner(userId);
+      }
+    }
+
+    // Default-deny fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

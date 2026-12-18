@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix HEAVEN Music",
+  "description": "Apple Music-inspired streaming web app and PWA with zero-CPU canvas ambient blur, 60fps word-by-word synced lyrics, and multi-instance public audio streaming.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

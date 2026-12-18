@@ -1,0 +1,13 @@
+{
+  "appId": "com.heavenmusic.app",
+  "appName": "Heaven Music",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#09090c",
+    "allowMixedContent": true
+  }
+}

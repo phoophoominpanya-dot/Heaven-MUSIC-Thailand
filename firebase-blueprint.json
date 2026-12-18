@@ -1,0 +1,283 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, player preferences, theme, and integration settings synced across devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Listener display name",
+          "maxLength": 80
+        },
+        "handle": {
+          "type": "string",
+          "description": "Listener handle",
+          "maxLength": 40
+        },
+        "moodNote": {
+          "type": "string",
+          "description": "Short personal listening note",
+          "maxLength": 200
+        },
+        "accentColor": {
+          "type": "string",
+          "description": "Hex accent color",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["th", "en"]
+        },
+        "audioQuality": {
+          "type": "string",
+          "enum": ["auto", "high", "lossless"]
+        },
+        "onlyPinnedPlaylists": {
+          "type": "boolean"
+        },
+        "desktopOverlayEnabled": {
+          "type": "boolean"
+        },
+        "discordRpcEnabled": {
+          "type": "boolean"
+        },
+        "discordRpcFormat": {
+          "type": "string",
+          "enum": ["full", "track_artist", "minimal"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "UserPlaylistDoc": {
+      "title": "UserPlaylistDoc",
+      "description": "Synced user playlist with title, description, pinning state, and ordered track payload.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "isPinned": {
+          "type": "boolean"
+        },
+        "trackCount": {
+          "type": "integer"
+        },
+        "tracksJson": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "isPinned", "trackCount", "tracksJson", "createdAt", "updatedAt"]
+    },
+    "FavoriteTrackDoc": {
+      "title": "FavoriteTrackDoc",
+      "description": "User favorite or saved library track document.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "duration": {
+          "type": "number"
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "explicit": {
+          "type": "boolean"
+        },
+        "fallbackQuery": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "artist", "source", "fallbackQuery", "updatedAt"]
+    },
+    "SuggestLessDoc": {
+      "title": "SuggestLessDoc",
+      "description": "Down-ranked track or artist entry for personalized recommendations and Autoplay.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "trackId", "title", "artist", "updatedAtMs", "updatedAt"]
+    },
+    "SearchHistoryDoc": {
+      "title": "SearchHistoryDoc",
+      "description": "Recent search query entry synced across devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAtMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "query", "updatedAtMs", "updatedAt"]
+    },
+    "ConnectedDeviceDoc": {
+      "title": "ConnectedDeviceDoc",
+      "description": "Connected device session entry for cloud account visibility.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "browser": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["deviceId", "name", "platform", "browser", "lastActiveAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile and cloud-synced settings owned strictly by userId."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": {
+        "$ref": "#/entities/UserPlaylistDoc"
+      },
+      "description": "User-created or imported playlists with title, description, ordered tracks, and pinned flag, owned strictly by userId."
+    },
+    "/users/{userId}/favorites/{trackKey}": {
+      "schema": {
+        "$ref": "#/entities/FavoriteTrackDoc"
+      },
+      "description": "Liked tracks synced across devices, owned strictly by userId."
+    },
+    "/users/{userId}/libraryTracks/{trackKey}": {
+      "schema": {
+        "$ref": "#/entities/FavoriteTrackDoc"
+      },
+      "description": "Tracks saved to the user's Library synced across devices, owned strictly by userId."
+    },
+    "/users/{userId}/suggestLess/{itemKey}": {
+      "schema": {
+        "$ref": "#/entities/SuggestLessDoc"
+      },
+      "description": "Suggest-less entries synced across devices, owned strictly by userId."
+    },
+    "/users/{userId}/searchHistory/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/SearchHistoryDoc"
+      },
+      "description": "Recent search queries synced across devices, owned strictly by userId."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": {
+        "$ref": "#/entities/ConnectedDeviceDoc"
+      },
+      "description": "Connected browser/PWA sessions for the authenticated user."
+    }
+  }
+}
