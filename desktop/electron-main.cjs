@@ -21,8 +21,13 @@ function createWindow() {
     },
   });
 
-  const targetUrl = process.env.HEAVEN_APP_URL || 'http://localhost:3000';
-  mainWindow.loadURL(targetUrl);
+  if (process.env.HEAVEN_APP_URL) {
+    mainWindow.loadURL(process.env.HEAVEN_APP_URL);
+  } else if (app.isPackaged) {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  } else {
+    mainWindow.loadURL('http://localhost:3000');
+  }
 
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window:maximized', true);

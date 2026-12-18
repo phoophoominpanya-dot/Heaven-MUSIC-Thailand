@@ -3,7 +3,10 @@ import webview
 
 # Replace with your deployed web URL (GitHub Pages or self-hosted server),
 # or override via the HEAVEN_APP_URL environment variable when launching locally.
-APP_URL = os.environ.get("HEAVEN_APP_URL", "https://USERNAME.github.io/REPO_NAME/")
+APP_URL = os.environ.get(
+    "HEAVEN_APP_URL",
+    "https://phoophoominpanya-dot.github.io/Heaven-MUSIC-Thailand/",
+)
 
 
 class DesktopApi:

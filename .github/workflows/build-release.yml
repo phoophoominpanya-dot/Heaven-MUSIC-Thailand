@@ -28,12 +28,14 @@ jobs:
           node-version: 22
 
       - name: Install Dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck
         run: npm run lint
 
       - name: Build Web Application
+        env:
+          VITE_BASE_PATH: "./"
         run: npm run build
 
       - name: Upload Web Build Artifact
@@ -56,8 +58,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Dependencies
-        run: npm install
+      - name: Install Dependencies & Electron Packager
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund electron@^35.0.0 electron-builder@^25.1.8
 
       - name: Download Web Build Artifact
         uses: actions/download-artifact@v4
@@ -66,17 +70,13 @@ jobs:
           path: dist/
 
       - name: Build Windows Installer & Portable Executable
-        run: npx electron-builder --win --config electron-builder.json
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --config electron-builder.json --publish never
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-binaries
-          path: |
-            dist-electron/*.exe
-            dist-electron/*.zip
+          path: dist-electron/*.exe
           retention-days: 7
 
   build-android:
@@ -93,16 +93,30 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK not found at $SDK_ROOT"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Install Dependencies
-        run: npm install
+      - name: Install Dependencies & Capacitor Android
+        run: |
+          npm install --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
 
       - name: Download Web Build Artifact
         uses: actions/download-artifact@v4
@@ -112,31 +126,24 @@ jobs:
 
       - name: Initialize & Build Android Project
         run: |
-          npx @capacitor/cli add android || true
-          npx @capacitor/cli sync android || true
-          if [ -d "android" ]; then
-            cd android
-            chmod +x gradlew || true
-            ./gradlew assembleDebug || gradle assembleDebug || true
-            cd ..
+          if [ ! -d "android" ]; then
+            npx cap add android
           fi
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Package Standalone Android APK / Web Bundle
+      - name: Package Standalone Android APK
         run: |
           mkdir -p build-android
-          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk build-android/HeavenMusic.apk
-          else
-            # Create ready-to-install Android PWA/TWA package bundle
-            tar -czf build-android/HeavenMusic-Android-PWA.tar.gz dist/
-            echo "Packaged Heaven Music Android Distribution" > build-android/README.txt
-          fi
+          cp android/app/build/outputs/apk/debug/app-debug.apk build-android/HeavenMusic.apk
 
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-binaries
-          path: build-android/*
+          path: build-android/*.apk
           retention-days: 7
 
   publish-release:
