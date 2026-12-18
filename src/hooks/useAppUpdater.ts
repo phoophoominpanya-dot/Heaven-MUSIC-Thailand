@@ -160,7 +160,7 @@ export function useAppUpdater(): AppUpdaterState {
         const ghRawUrl = normalizeGithubVersionUrl(githubRepoUrl);
         const [swFound, localManifest, githubManifest] = await Promise.all([
           inspectServiceWorker(),
-          fetchVersionManifest('/version.json'),
+          fetchVersionManifest(`${import.meta.env.BASE_URL}version.json`),
           ghRawUrl ? fetchVersionManifest(ghRawUrl) : Promise.resolve(null),
         ]);
 
@@ -225,7 +225,7 @@ export function useAppUpdater(): AppUpdaterState {
       }
 
       // Force-refresh latest version manifest
-      await fetch(`/version.json?_=${Date.now()}`, { cache: 'no-store' }).catch(() => {});
+      await fetch(`${import.meta.env.BASE_URL}version.json?_=${Date.now()}`, { cache: 'no-store' }).catch(() => {});
 
       // Clear stale runtime caches while preserving offline saved audio tracks
       if ('caches' in window) {
