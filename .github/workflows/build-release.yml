@@ -185,14 +185,14 @@ jobs:
           name: Heaven Music ${{ steps.vars.outputs.tag }}
           body: |
             ## 🎵 Heaven Music ${{ steps.vars.outputs.tag }}
-            
+
             Official multi-platform release for **Windows** and **Android**.
-            
+
             ### 📥 Downloads:
             - 🪟 **Windows Installer (.exe)**: [Heaven-Music-Setup.exe](https://github.com/${{ github.repository }}/releases/download/${{ steps.vars.outputs.tag }}/Heaven-Music-Setup.exe)
             - 🪟 **Windows Portable (.exe)**: [Heaven-Music-Portable.exe](https://github.com/${{ github.repository }}/releases/download/${{ steps.vars.outputs.tag }}/Heaven-Music-Portable.exe)
             - 🤖 **Android (.apk)**: [HeavenMusic.apk](https://github.com/${{ github.repository }}/releases/download/${{ steps.vars.outputs.tag }}/HeavenMusic.apk)
-            
+
             ### ✨ Highlights:
             - Dual-Deck background playback with AutoMix crossfade & DSP
             - Apple Music style viscous GPU synced lyrics
