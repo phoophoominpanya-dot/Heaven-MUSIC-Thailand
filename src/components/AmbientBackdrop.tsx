@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PerformanceTier } from '../types/music';
+import { resolveArtworkSrc } from '../utils/apiBase';
 
 interface AmbientBackdropProps {
   artworkUrl?: string;
@@ -50,9 +51,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = React.memo(
       if (batterySaver || !artworkUrl) return;
 
       let cancelled = false;
-      const proxied = artworkUrl.startsWith('/')
-        ? artworkUrl
-        : `/api/artwork?url=${encodeURIComponent(artworkUrl)}`;
+      const proxied = resolveArtworkSrc(artworkUrl);
 
       const img = new Image();
       img.crossOrigin = 'anonymous';

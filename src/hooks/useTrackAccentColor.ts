@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { resolveArtworkSrc } from '../utils/apiBase';
 
 export interface DynamicAccentTheme {
   hex: string;
@@ -173,9 +174,7 @@ export function useTrackAccentColor(
     }
 
     let cancelled = false;
-    const proxied = artworkUrl.startsWith('/')
-      ? artworkUrl
-      : `/api/artwork?url=${encodeURIComponent(artworkUrl)}`;
+    const proxied = resolveArtworkSrc(artworkUrl);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiUrl, getApiBaseUrl, isStaticPackagedOrigin, resolveArtworkSrc } from '../utils/apiBase';
 import {
   clearSearchHistoryInCloud,
   deleteFavoriteFromCloud,
@@ -251,9 +252,17 @@ function mergeSuggestLess(localList: SuggestLessEntry[], remoteList: SuggestLess
 }
 
 export function buildAudioProxyUrl(track: TrackItem): string {
-  return `/api/audio-proxy?id=${encodeURIComponent(track.id)}&q=${encodeURIComponent(
-    track.fallbackQuery || `${track.artist} ${track.title}`
-  )}`;
+  if (isStaticPackagedOrigin() && !getApiBaseUrl()) {
+    const win = typeof window !== 'undefined' ? (window as Window & { heavenDesktop?: unknown }) : null;
+    if (!win?.heavenDesktop && track.streamUrl && /^https:\/\//i.test(track.streamUrl)) {
+      return track.streamUrl;
+    }
+  }
+  return apiUrl(
+    `/api/audio-proxy?id=${encodeURIComponent(track.id)}&q=${encodeURIComponent(
+      track.fallbackQuery || `${track.artist} ${track.title}`
+    )}`
+  );
 }
 
 export function useLibrary() {
@@ -945,7 +954,7 @@ export function useLibrary() {
     async (track: TrackItem) => {
       const alreadySaved = state.offlineTracks.some((t) => t.id === track.id);
       const audioUrl = buildAudioProxyUrl(track);
-      const artUrl = track.artwork ? `/api/artwork?url=${encodeURIComponent(track.artwork)}` : '';
+      const artUrl = track.artwork ? resolveArtworkSrc(track.artwork) : '';
 
       if (alreadySaved) {
         if ('caches' in window) {

@@ -4,7 +4,18 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "androidScheme": "https"
+    "hostname": "localhost",
+    "androidScheme": "https",
+    "allowNavigation": [
+      "*.run.app",
+      "*.firebaseapp.com",
+      "accounts.google.com",
+      "discord.com",
+      "*.saavncdn.com",
+      "*.mzstatic.com",
+      "*.audius.co",
+      "lrclib.net"
+    ]
   },
   "android": {
     "backgroundColor": "#09090c",

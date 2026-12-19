@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Music2 } from 'lucide-react';
+import { isArtworkProxyUrl, resolveArtworkSrc } from '../utils/apiBase';
 import { isImageCachedLoaded, markImageCachedLoaded } from '../utils/mediaCache';
 
 interface ArtworkImageProps {
@@ -29,11 +30,7 @@ const ArtworkImageComponent: React.FC<ArtworkImageProps> = ({
     setRetryCount(0);
   }, [src]);
 
-  const baseSrc = src
-    ? src.startsWith('/') || src.startsWith('data:') || src.startsWith('blob:')
-      ? src
-      : `/api/artwork?url=${encodeURIComponent(src)}`
-    : '';
+  const baseSrc = resolveArtworkSrc(src);
   const proxiedSrc =
     baseSrc && retryCount > 0
       ? `${baseSrc}${baseSrc.includes('?') ? '&' : '?'}r=${retryCount}`
@@ -69,7 +66,7 @@ const ArtworkImageComponent: React.FC<ArtworkImageProps> = ({
         }
       }}
       onError={() => {
-        if (retryCount < 2 && baseSrc.startsWith('/api/artwork')) {
+        if (retryCount < 2 && isArtworkProxyUrl(baseSrc)) {
           window.setTimeout(() => setRetryCount((c) => c + 1), 400 * (retryCount + 1));
         } else {
           setHasError(true);

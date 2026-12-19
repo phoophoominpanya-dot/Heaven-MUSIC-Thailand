@@ -36,6 +36,7 @@ jobs:
       - name: Build Web Application
         env:
           VITE_BASE_PATH: "./"
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
         run: npm run build
 
       - name: Upload Web Build Artifact
@@ -133,11 +134,21 @@ jobs:
           path: dist/
 
       - name: Initialize & Build Android Project
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
+            grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST" || sed -i 's|<application|<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' "$MANIFEST"
+            if [[ "$VITE_API_BASE_URL" == http://* ]]; then
+              grep -q 'usesCleartextTraffic' "$MANIFEST" || sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$MANIFEST"
+            fi
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon

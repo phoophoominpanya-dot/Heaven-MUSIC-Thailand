@@ -355,6 +355,11 @@ export function onFirebaseAuthChanged(callback: (user: User | null) => void): Un
 }
 
 export async function signInWithGooglePopup(): Promise<User> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(
+      'auth/unsupported-origin: Google Sign-In cannot run from a file:// URL. Launch the packaged desktop app via its HTTP origin or configure HEAVEN_APP_URL.'
+    );
+  }
   const services = getFirebaseServices();
   if (!services) {
     throw new Error('Firebase is not configured yet. Please check Cloud Sync settings.');

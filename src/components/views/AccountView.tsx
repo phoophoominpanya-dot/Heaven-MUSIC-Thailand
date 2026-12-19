@@ -82,6 +82,17 @@ function formatFirebaseAuthError(err: unknown, lang: 'th' | 'en'): string {
   if (raw.includes('auth/email-already-in-use')) {
     return lang === 'en' ? 'This email is already registered. Try signing in instead.' : 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเลือกเข้าสู่ระบบ';
   }
+  if (raw.includes('auth/unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return lang === 'en'
+      ? `Domain "${host}" is not authorized in Firebase Console → Authentication → Settings → Authorized domains.`
+      : `โดเมน "${host}" ยังไม่ได้เพิ่มใน Firebase Console → Authentication → Settings → Authorized domains`;
+  }
+  if (raw.includes('auth/unsupported-origin') || raw.includes('auth/operation-not-supported-in-this-environment')) {
+    return lang === 'en'
+      ? 'Google Sign-In popup is not supported on this runtime origin (e.g. file:// or restricted WebView). Open over HTTPS or use email/password sign-in.'
+      : 'หน้าต่างเข้าสู่ระบบ Google ไม่รองรับในสภาพแวดล้อมนี้ (เช่น file:// หรือ WebView บางรุ่น) กรุณาเปิดผ่าน HTTPS หรือใช้อีเมล/รหัสผ่านแทน';
+  }
   if (raw.includes('auth/weak-password')) {
     return lang === 'en' ? 'Password must be at least 6 characters.' : 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
   }
@@ -205,7 +216,10 @@ export const AccountView: React.FC<AccountViewProps> = ({
     setConnectingDiscord(true);
     try {
       const res = await fetch('/api/auth/url', { credentials: 'include' });
-      if (!res.ok) throw new Error('Failed to get Discord authorization URL');
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errBody?.error || `Discord OAuth request failed (HTTP ${res.status})`);
+      }
       const { url } = (await res.json()) as { url: string };
 
       const popup = window.open(url, 'discord_oauth_popup', 'width=600,height=700');

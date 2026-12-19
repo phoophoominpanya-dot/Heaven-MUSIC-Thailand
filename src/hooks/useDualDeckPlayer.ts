@@ -14,6 +14,7 @@ import {
   runPrePlayHealthCheck,
 } from '../utils/prePlayHealthCheck';
 import { buildAudioProxyUrl, OFFLINE_CACHE_NAME } from './useLibrary';
+import { getApiBaseUrl, isStaticPackagedOrigin, resolveArtworkSrc } from '../utils/apiBase';
 import { YtEmbedDeckBridge } from '../utils/ytEmbedDeck';
 import {
   getCachedTrackVideo,
@@ -367,6 +368,19 @@ export function useDualDeckPlayer(
         }
       } catch {
         // fallback
+      }
+    }
+    if (isStaticPackagedOrigin() && !getApiBaseUrl()) {
+      const win = typeof window !== 'undefined' ? (window as Window & { heavenDesktop?: unknown }) : null;
+      if (!win?.heavenDesktop) {
+        if (/^https:\/\//i.test(proxyUrl)) return proxyUrl;
+        try {
+          const { resolveStandaloneDirectAudioUrl } = await import('../utils/standaloneApi');
+          const resolved = await resolveStandaloneDirectAudioUrl(track);
+          if (resolved?.url) return resolved.url;
+        } catch {
+          // fall through to proxyUrl
+        }
       }
     }
     return proxyUrl;
@@ -1290,7 +1304,7 @@ export function useDualDeckPlayer(
     if (!('mediaSession' in navigator) || !currentTrack) return;
 
     const artSrc = currentTrack.artwork
-      ? `${window.location.origin}/api/artwork?url=${encodeURIComponent(currentTrack.artwork)}`
+      ? resolveArtworkSrc(currentTrack.artwork)
       : `${window.location.origin}/pwa-512x512.png`;
 
     try {

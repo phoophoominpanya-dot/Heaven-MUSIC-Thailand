@@ -6,7 +6,7 @@ import net from 'net';
 import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
-import { resolveRequestOrigin } from './server/oauthHelpers.ts';
+import { isAllowedRequestOrigin, resolveRequestOrigin } from './server/oauthHelpers.ts';
 import { type DetectedLyricLang, detectLyricLanguage, fallbackTranslateLines } from './src/utils/lyricsHelpers.ts';
 
 dotenv.config();
@@ -4034,6 +4034,48 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
+  // Origin-allowlist CORS for packaged builds (Electron localhost, Capacitor Android, GitHub Pages)
+  const extraAllowedOrigins = new Set(
+    (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+  app.use('/api', (req: Request, res: Response, next) => {
+    const origin = req.headers.origin;
+    if (origin && typeof origin === 'string') {
+      let allowed = false;
+      try {
+        const parsed = new URL(origin);
+        const currentOrigin = resolveRequestOrigin(req);
+        if (
+          origin === currentOrigin ||
+          extraAllowedOrigins.has(origin) ||
+          origin === 'https://phoophoominpanya-dot.github.io' ||
+          origin === 'capacitor://localhost' ||
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1'
+        ) {
+          allowed = true;
+        }
+      } catch {
+        allowed = false;
+      }
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Range,X-Requested-With');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range,Accept-Ranges,Content-Length,Content-Type');
+      }
+      if (req.method === 'OPTIONS') {
+        return res.status(allowed ? 204 : 403).end();
+      }
+    }
+    next();
+  });
+
   const pendingOAuthStates = new Map<string, { nonceHash: string; expiresAt: number }>();
   const userSessions = new Map<string, { accessToken: string; user: any; expiresAt: number }>();
 
@@ -4083,10 +4125,13 @@ async function startServer() {
 
     res.clearCookie('oauth_state_nonce', { path: '/auth/callback' });
 
+    const escapeHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const renderHtml = (success: boolean, errMsg?: string) => {
       const payload = success ? { type: 'OAUTH_AUTH_SUCCESS' } : { type: 'OAUTH_AUTH_ERROR', error: errMsg || 'Authentication failed' };
       const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
-      return `<!doctype html><html><body><script>(function(){if(window.opener){window.opener.postMessage(${safeJson}, window.location.origin);window.close();}else{window.location.href='/';}})();</script><p>${success ? 'Connected successfully. Closing...' : errMsg}</p></body></html>`;
+      const safeMsg = escapeHtml(errMsg || 'Authentication failed');
+      return `<!doctype html><html><body><script>(function(){if(window.opener){window.opener.postMessage(${safeJson}, window.location.origin);window.close();}else{window.location.href='/';}})();</script><p>${success ? 'Connected successfully. Closing...' : safeMsg}</p></body></html>`;
     };
 
     if (error || !code || !state || !cookieNonce) {
@@ -4168,6 +4213,9 @@ async function startServer() {
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req)) {
+      return res.status(403).json({ error: 'Forbidden origin' });
+    }
     const sessionId = req.cookies?.oauth_session;
     if (sessionId) userSessions.delete(sessionId);
     res.clearCookie('oauth_session', { path: '/' });
