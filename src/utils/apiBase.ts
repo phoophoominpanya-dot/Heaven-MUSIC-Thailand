@@ -113,12 +113,17 @@ export function installPackagedApiBridge(): void {
   if (typeof window === 'undefined' || bridgeInstalled) return;
   const configuredBase = getApiBaseUrl();
   const staticOrigin = isStaticPackagedOrigin();
-  if (!configuredBase && !staticOrigin) return;
+  const isDifferentConfiguredBase = Boolean(
+    configuredBase && configuredBase !== window.location.origin
+  );
+  if (!isDifferentConfiguredBase && !staticOrigin) return;
 
-  bridgeInstalled = true;
   const nativeFetch = window.fetch.bind(window);
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const wrappedFetch: typeof window.fetch = async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
     let rawUrl = '';
     if (typeof input === 'string') {
       rawUrl = input;
@@ -139,7 +144,7 @@ export function installPackagedApiBridge(): void {
     const apiPath = isRelativeApi ? rawUrl : rawUrl.slice(window.location.origin.length);
 
     // 1. If an explicit external backend URL is configured, forward there directly.
-    if (configuredBase) {
+    if (isDifferentConfiguredBase) {
       const target = `${configuredBase}${apiPath}`;
       return nativeFetch(target, init);
     }
@@ -154,4 +159,24 @@ export function installPackagedApiBridge(): void {
     const { handleStandaloneApiRequest } = await import('./standaloneApi');
     return handleStandaloneApiRequest(apiPath, init, nativeFetch);
   };
+
+  try {
+    const desc = Object.getOwnPropertyDescriptor(window, 'fetch');
+    if (!desc || desc.configurable) {
+      Object.defineProperty(window, 'fetch', {
+        value: wrappedFetch,
+        writable: true,
+        configurable: true,
+        enumerable: desc ? Boolean(desc.enumerable) : true,
+      });
+      bridgeInstalled = true;
+    } else if (desc.writable) {
+      window.fetch = wrappedFetch;
+      bridgeInstalled = true;
+    } else {
+      console.warn('[apiBase] window.fetch is non-configurable and read-only; skipping fetch interception.');
+    }
+  } catch (err) {
+    console.warn('[apiBase] Failed to override window.fetch; continuing with native fetch.', err);
+  }
 }
