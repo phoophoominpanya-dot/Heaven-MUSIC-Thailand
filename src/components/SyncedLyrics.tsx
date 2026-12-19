@@ -21,6 +21,7 @@ import {
   type KaraokeScript,
   type TranslationTarget,
 } from '../utils/lyricsHelpers';
+import { fetchClientWordLyrics } from '../utils/clientLyrics';
 
 interface SyncedLyricsProps {
   track: TrackItem | null;
@@ -134,9 +135,8 @@ const stripBackingParensWords = (words: LyricWord[]): LyricWord[] =>
     })
     .filter((w) => w.text.length > 0);
 
-const sanitizeBackingVocals = (data: LyricsResponse): LyricsResponse => ({
-  ...data,
-  lines: (data.lines || []).map((line) => {
+const sanitizeBackingVocals = (data: LyricsResponse): LyricsResponse => {
+  const sanitizedLines = (data.lines || []).map((line) => {
     if (line.isBackingOnly) {
       return {
         ...line,
@@ -152,8 +152,18 @@ const sanitizeBackingVocals = (data: LyricsResponse): LyricsResponse => ({
       };
     }
     return line;
-  }),
-});
+  });
+
+  // Always default to word-by-word mode whenever real word-level timing exists
+  const hasRealWords = sanitizedLines.some(
+    (l) => !l.isInstrumental && Array.isArray(l.words) && l.words.length > 0
+  );
+  return {
+    ...data,
+    mode: hasRealWords ? 'word' : data.mode,
+    lines: sanitizedLines,
+  };
+};
 
 const smoothstep01 = (v: number) => {
   const c = clamp01(v);
@@ -650,9 +660,42 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
         if (customSearchQuery.trim()) {
           params.set('q', customSearchQuery.trim());
         }
-        const res = await fetch(`/api/lyrics?${params.toString()}`);
-        if (!res.ok) throw new Error('Failed');
-        const rawData: LyricsResponse = await res.json();
+
+        let rawData: LyricsResponse | null = null;
+        try {
+          const res = await fetch(`/api/lyrics?${params.toString()}`);
+          if (res.ok) {
+            rawData = (await res.json()) as LyricsResponse;
+          }
+        } catch {
+          rawData = null;
+        }
+
+        const hasBackendWordSync =
+          rawData &&
+          rawData.mode === 'word' &&
+          rawData.source !== 'LRCLIB' &&
+          rawData.lines?.some((l) => !l.isInstrumental && l.words.length > 0);
+
+        // If backend failed or only returned line-by-line/LRCLIB, fetch real Apple TTML / LyricsPlus word-by-word directly on client
+        if (!hasBackendWordSync) {
+          const searchTitle = customSearchQuery.trim() || currentTrack.title;
+          const clientData = await fetchClientWordLyrics(
+            searchTitle,
+            currentTrack.artist,
+            currentTrack.duration || 0,
+            fetch,
+            { wordOnly: Boolean(rawData?.lines?.length) }
+          );
+          if (clientData && (clientData.mode === 'word' || !rawData?.lines?.length)) {
+            rawData = clientData;
+          }
+        }
+
+        if (!rawData) {
+          throw new Error('No lyrics available');
+        }
+
         const data = sanitizeBackingVocals(rawData);
         if (!cancelled) {
           lineCountRef.current = data.lines?.length || 0;
@@ -877,8 +920,9 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (line.isInstrumental) {
-          // Only show & allocate space during the actual instrumental wait window
-          const showDots = t >= line.start && t < line.end;
+          // Keep dots mounted & row open through the smooth shrink-out exit window (~0.55s)
+          const exitGraceSec = batterySaver ? 0 : 0.14;
+          const showDots = t >= line.start && t < line.end + exitGraceSec;
           setCollapsibleOpen(dotWrapRefs.current.get(i), showDots, false);
         } else {
           if (line.isBackingOnly) {
@@ -921,6 +965,23 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       }
 
       if (mode === 'past') {
+        // Only snap fully hidden after the smooth shrink-out grace window finishes
+        const exitSpan = 0.14;
+        const pastElapsed = t - line.end;
+        if (pastElapsed >= 0 && pastElapsed < exitSpan) {
+          const tail = clamp01(pastElapsed / exitSpan);
+          const easeOut = 1 - Math.pow(1 - tail, 3);
+          const s = Math.max(0, 0.18 * (1 - easeOut));
+          const o = Math.max(0, 0.14 * (1 - easeOut));
+          group.style.opacity = o.toFixed(3);
+          group.style.transform = `translate3d(0, 0, 0) scale(${s.toFixed(3)})`;
+          dots.forEach((dot) => {
+            if (!dot) return;
+            dot.style.opacity = '1';
+            dot.style.transform = 'translate3d(0, 0, 0) scale(1)';
+          });
+          return;
+        }
         group.style.opacity = '0';
         group.style.transform = 'translate3d(0, 0, 0) scale(0)';
         return;
@@ -930,51 +991,71 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
         group.style.opacity = '1';
         group.style.transform = 'translate3d(0, 0, 0) scale(1)';
         dots.forEach((dot) => {
-          if (dot) {
-            dot.style.opacity = '0.28';
-            dot.style.transform = 'scale(0.96)';
-          }
+          if (!dot) return;
+          dot.style.opacity = '0.26';
+          dot.style.transform = 'translate3d(0, 0, 0) scale(0.88)';
         });
         return;
       }
 
+      // Smooth Apple Music interlude timing:
+      // 1) Progress fill phase: each dot brightens & expands continuously on GPU
+      // 2) Cue exit phase (last 0.45s - 0.60s before vocal): bounce up to scale(1.25)
+      //    with spring overshoot, then shrink smoothly to scale(0) & opacity 0.
       const span = Math.max(1.2, line.end - line.start);
-      const cueDur = Math.min(0.68, Math.max(0.42, span * 0.14));
-      const fillEnd = Math.max(line.start + 0.5, line.end - cueDur);
-      const fillSpan = Math.max(0.5, fillEnd - line.start);
+      const cueDur = Math.min(0.60, Math.max(0.42, span * 0.16));
+      const fillEnd = Math.max(line.start + 0.45, line.end - cueDur);
+      const fillSpan = Math.max(0.45, fillEnd - line.start);
+
+      const springOutCubic = (x: number) => {
+        // Matches cubic-bezier(0.34, 1.56, 0.64, 1) feel for the pop-up peak
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      };
+
+      const smoothShrinkCubic = (x: number) => {
+        // Smooth deceleration matching cubic-bezier(0.4, 0, 0.2, 1)
+        return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+      };
 
       if (t < fillEnd) {
         const fp = clamp01((t - line.start) / fillSpan);
         const windows = [
-          smoothstep01((fp + 0.04) / 0.36),
-          smoothstep01((fp - 0.30) / 0.36),
-          smoothstep01((fp - 0.64) / 0.36),
+          smoothstep01((fp + 0.05) / 0.36),
+          smoothstep01((fp - 0.29) / 0.36),
+          smoothstep01((fp - 0.63) / 0.36),
         ];
 
         group.style.opacity = '1';
-        group.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        group.style.transform = `translate3d(0, 0, 0) scale(${(0.98 + fp * 0.04).toFixed(3)})`;
 
         dots.forEach((dot, i) => {
           if (!dot) return;
           const p = windows[i];
-          dot.style.opacity = (0.28 + p * 0.72).toFixed(3);
-          dot.style.transform = `scale(${(0.96 + p * 0.08).toFixed(3)})`;
+          const dotOpacity = 0.26 + p * 0.74;
+          const dotScale = 0.88 + p * 0.22;
+          const dotLiftY = -1.5 * p;
+          dot.style.opacity = dotOpacity.toFixed(3);
+          dot.style.transform = `translate3d(0, ${dotLiftY.toFixed(2)}px, 0) scale(${dotScale.toFixed(3)})`;
         });
       } else {
         const cp = clamp01((t - fillEnd) / cueDur);
         let groupScale = 1;
         let groupOpacity = 1;
 
-        if (cp < 0.42) {
-          const k = cp / 0.42;
-          const easeOut = 1 - (1 - k) * (1 - k);
-          groupScale = 1 + 0.34 * easeOut;
+        if (cp < 0.38) {
+          // Spring expansion smoothly up to peak scale(1.25)
+          const k = cp / 0.38;
+          const sprung = springOutCubic(k);
+          groupScale = Math.min(1.28, 1.02 + 0.23 * sprung);
           groupOpacity = 1;
         } else {
-          const k = (cp - 0.42) / 0.58;
-          const easeIn = k * k * (2.2 - 1.2 * k);
-          groupScale = Math.max(0, 1.34 * (1 - clamp01(easeIn)));
-          groupOpacity = clamp01(1 - Math.pow(k, 1.65));
+          // Smooth shrink-out to near-zero (final tail finishes in exit grace window)
+          const k = (cp - 0.38) / 0.62;
+          const eased = smoothShrinkCubic(k);
+          groupScale = Math.max(0.18 * (1 - k * 0.1), 1.25 * (1 - eased * 0.92));
+          groupOpacity = clamp01(1 - Math.pow(eased, 1.35));
         }
 
         group.style.opacity = groupOpacity.toFixed(3);
@@ -983,7 +1064,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
         dots.forEach((dot) => {
           if (!dot) return;
           dot.style.opacity = '1';
-          dot.style.transform = 'scale(1.04)';
+          dot.style.transform = 'translate3d(0, -1px, 0) scale(1.06)';
         });
       }
     };
@@ -1718,7 +1799,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                     opacity: 0,
                     transition: batterySaver
                       ? 'none'
-                      : 'grid-template-rows 460ms cubic-bezier(0.22, 1, 0.36, 1), opacity 340ms ease',
+                      : 'grid-template-rows 560ms cubic-bezier(0.4, 0, 0.2, 1), opacity 420ms cubic-bezier(0.4, 0, 0.2, 1)',
                   }}
                 >
                   <div className="overflow-hidden">

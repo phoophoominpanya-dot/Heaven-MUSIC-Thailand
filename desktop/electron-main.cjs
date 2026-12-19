@@ -8,6 +8,43 @@ const net = require('net');
 let mainWindow = null;
 let localServer = null;
 let localOrigin = null;
+let pendingDeepLink = null;
+
+if (process.defaultApp && process.argv.length >= 2) {
+  app.setAsDefaultProtocolClient('heavenmusic', process.execPath, [path.resolve(process.argv[1])]);
+} else {
+  app.setAsDefaultProtocolClient('heavenmusic');
+}
+
+function forwardDeepLink(rawUrl) {
+  if (!rawUrl || !/^heavenmusic:\/\//i.test(String(rawUrl))) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auth:deep-link', String(rawUrl));
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  } else {
+    pendingDeepLink = String(rawUrl);
+  }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine) => {
+    const deepUrl = commandLine.find((arg) => /^heavenmusic:\/\//i.test(arg));
+    if (deepUrl) forwardDeepLink(deepUrl);
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  forwardDeepLink(url);
+});
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -393,7 +430,27 @@ ipcMain.handle('window:is-maximized', () => {
   return mainWindow ? mainWindow.isMaximized() : false;
 });
 
-app.whenReady().then(createWindow);
+ipcMain.handle('shell:open-external', async (_event, rawUrl) => {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (!['https:', 'http:'].includes(parsed.protocol)) return false;
+    await shell.openExternal(parsed.toString());
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+app.whenReady().then(async () => {
+  await createWindow();
+  if (pendingDeepLink) {
+    const saved = pendingDeepLink;
+    pendingDeepLink = null;
+    mainWindow?.webContents.once('did-finish-load', () => {
+      forwardDeepLink(saved);
+    });
+  }
+});
 app.on('window-all-closed', () => {
   if (localServer) {
     try {

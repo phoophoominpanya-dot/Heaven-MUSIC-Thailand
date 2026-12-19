@@ -1,4 +1,4 @@
-export type DesktopRuntime = 'electron' | 'tauri' | 'pywebview' | 'webview2' | 'browser';
+export type DesktopRuntime = 'electron' | 'webview2' | 'browser';
 
 interface HeavenDesktopApi {
   minimize?: () => Promise<void> | void;
@@ -6,35 +6,13 @@ interface HeavenDesktopApi {
   close?: () => Promise<void> | void;
   isMaximized?: () => Promise<boolean> | boolean;
   onMaximizedChange?: (cb: (maximized: boolean) => void) => (() => void) | void;
-}
-
-interface TauriWindowHandle {
-  minimize?: () => Promise<void>;
-  toggleMaximize?: () => Promise<void>;
-  close?: () => Promise<void>;
-  isMaximized?: () => Promise<boolean>;
-}
-
-interface PyWebViewApi {
-  minimize?: () => Promise<void> | void;
-  toggle_maximize?: () => Promise<boolean | void> | boolean | void;
-  close?: () => Promise<void> | void;
-  is_maximized?: () => Promise<boolean> | boolean;
+  openExternal?: (url: string) => Promise<boolean> | boolean | void;
+  onDeepLink?: (cb: (url: string) => void) => (() => void) | void;
 }
 
 interface DesktopWindowGlobals {
   heavenDesktop?: HeavenDesktopApi;
   electronAPI?: HeavenDesktopApi;
-  __TAURI__?: {
-    window?: {
-      getCurrentWindow?: () => TauriWindowHandle;
-      appWindow?: TauriWindowHandle;
-    };
-  };
-  __TAURI_INTERNALS__?: unknown;
-  pywebview?: {
-    api?: PyWebViewApi;
-  };
   chrome?: {
     webview?: {
       postMessage?: (msg: unknown) => void;
@@ -50,14 +28,8 @@ export function detectDesktopRuntime(): DesktopRuntime {
   const w = getWin();
   if (!w) return 'browser';
   if (w.heavenDesktop || w.electronAPI) return 'electron';
-  if (w.__TAURI__ || w.__TAURI_INTERNALS__) return 'tauri';
-  if (w.pywebview?.api) return 'pywebview';
   if (w.chrome?.webview?.postMessage) return 'webview2';
   return 'browser';
-}
-
-export function hasPyWebViewBridge(): boolean {
-  return Boolean(getWin()?.pywebview?.api);
 }
 
 /**
@@ -128,18 +100,11 @@ export function subscribeDesktopWindowEnvironment(onChange: (isDesktop: boolean)
 
   mqls.forEach((m) => m.addEventListener?.('change', update));
   window.addEventListener('resize', update);
-  window.addEventListener('pywebviewready', update);
 
   return () => {
     mqls.forEach((m) => m.removeEventListener?.('change', update));
     window.removeEventListener('resize', update);
-    window.removeEventListener('pywebviewready', update);
   };
-}
-
-function getTauriWindow(): TauriWindowHandle | null {
-  const w = getWin();
-  return w?.__TAURI__?.window?.getCurrentWindow?.() || w?.__TAURI__?.window?.appWindow || null;
 }
 
 export async function minimizeWindow(): Promise<void> {
@@ -150,17 +115,6 @@ export async function minimizeWindow(): Promise<void> {
     const electron = w.heavenDesktop || w.electronAPI;
     if (electron?.minimize) {
       await electron.minimize();
-      return;
-    }
-
-    const tauriWin = getTauriWindow();
-    if (tauriWin?.minimize) {
-      await tauriWin.minimize();
-      return;
-    }
-
-    if (w.pywebview?.api?.minimize) {
-      await w.pywebview.api.minimize();
       return;
     }
 
@@ -190,20 +144,6 @@ export async function toggleMaximizeWindow(): Promise<boolean> {
       return false;
     }
 
-    const tauriWin = getTauriWindow();
-    if (tauriWin?.toggleMaximize) {
-      await tauriWin.toggleMaximize();
-      if (tauriWin.isMaximized) return Boolean(await tauriWin.isMaximized());
-      return false;
-    }
-
-    if (w.pywebview?.api?.toggle_maximize) {
-      const res = await w.pywebview.api.toggle_maximize();
-      if (typeof res === 'boolean') return res;
-      if (w.pywebview.api.is_maximized) return Boolean(await w.pywebview.api.is_maximized());
-      return false;
-    }
-
     if (w.chrome?.webview?.postMessage) {
       w.chrome.webview.postMessage({ type: 'window:toggle-maximize' });
       return false;
@@ -230,17 +170,6 @@ export async function closeWindow(): Promise<void> {
     const electron = w.heavenDesktop || w.electronAPI;
     if (electron?.close) {
       await electron.close();
-      return;
-    }
-
-    const tauriWin = getTauriWindow();
-    if (tauriWin?.close) {
-      await tauriWin.close();
-      return;
-    }
-
-    if (w.pywebview?.api?.close) {
-      await w.pywebview.api.close();
       return;
     }
 
@@ -278,22 +207,6 @@ export function subscribeWindowState(onMaximizedChange: (maximized: boolean) => 
   } catch {
     // ignore
   }
-
-  const syncPyWebViewMaximized = () => {
-    try {
-      const api = getWin()?.pywebview?.api;
-      if (api?.is_maximized) {
-        Promise.resolve(api.is_maximized())
-          .then((val) => onMaximizedChange(Boolean(val)))
-          .catch(() => {});
-      }
-    } catch {
-      // ignore
-    }
-  };
-  syncPyWebViewMaximized();
-  window.addEventListener('pywebviewready', syncPyWebViewMaximized);
-  cleanups.push(() => window.removeEventListener('pywebviewready', syncPyWebViewMaximized));
 
   const onFullscreenChange = () => {
     onMaximizedChange(Boolean(document.fullscreenElement));

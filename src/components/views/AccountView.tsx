@@ -19,6 +19,15 @@ import type { CloudUserInfo } from '../../hooks/useLibrary';
 import { useI18n } from '../../i18n/useTranslation';
 import type { CloudDeviceSession, FirebaseAppletConfig } from '../../lib/firebase';
 import type { UserAccountProfile } from '../../types/music';
+import {
+  detectAuthPlatform,
+  isPackagedAuthRuntime,
+  loadLocalDiscordAccount,
+  openAuthInExternalBrowser,
+  saveLocalDiscordAccount,
+  subscribeAuthDeepLinks,
+  type LocalDiscordAccount,
+} from '../../utils/authPlatform';
 
 interface AccountViewProps {
   account: UserAccountProfile;
@@ -93,6 +102,11 @@ function formatFirebaseAuthError(err: unknown, lang: 'th' | 'en'): string {
       ? 'Google Sign-In popup is not supported on this runtime origin (e.g. file:// or restricted WebView). Open over HTTPS or use email/password sign-in.'
       : 'หน้าต่างเข้าสู่ระบบ Google ไม่รองรับในสภาพแวดล้อมนี้ (เช่น file:// หรือ WebView บางรุ่น) กรุณาเปิดผ่าน HTTPS หรือใช้อีเมล/รหัสผ่านแทน';
   }
+  if (raw.includes('auth/external-browser-opened')) {
+    return lang === 'en'
+      ? 'Opened sign-in in your system browser. You can also continue with Email/Password or Local Account immediately.'
+      : 'เปิดหน้าเข้าสู่ระบบในเบราว์เซอร์หลักของเครื่องแล้ว (หรือใช้งานต่อด้วยอีเมล/รหัสผ่าน หรือบัญชีในเครื่องได้ทันที)';
+  }
   if (raw.includes('auth/weak-password')) {
     return lang === 'en' ? 'Password must be at least 6 characters.' : 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
   }
@@ -157,10 +171,17 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [cfgDatabaseId, setCfgDatabaseId] = useState(cloudConfigInfo.config.firestoreDatabaseId || '(default)');
   const [cfgSavedNotice, setCfgSavedNotice] = useState(false);
 
-  // Discord OAuth states
+  // Discord OAuth states + packaged app quick-connect fallback
+  const authPlatform = detectAuthPlatform();
+  const isPackaged = isPackagedAuthRuntime();
   const [discordConnected, setDiscordConnected] = useState(false);
+  const [localDiscord, setLocalDiscord] = useState<LocalDiscordAccount | null>(() => loadLocalDiscordAccount());
   const [connectingDiscord, setConnectingDiscord] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [authInfoNotice, setAuthInfoNotice] = useState<string | null>(null);
+  const [showQuickConnect, setShowQuickConnect] = useState(() => isPackagedAuthRuntime());
+  const [quickDiscordId, setQuickDiscordId] = useState('');
+  const [quickDiscordName, setQuickDiscordName] = useState('');
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -181,6 +202,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
   }, [cloudConfigInfo]);
 
   useEffect(() => {
+    const persisted = loadLocalDiscordAccount();
+    if (persisted) {
+      setLocalDiscord(persisted);
+      setDiscordConnected(true);
+    }
+
     fetch('/api/auth/status', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -196,6 +223,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
         setConnectingDiscord(false);
         setDiscordConnected(true);
         setOauthError(null);
+        setAuthInfoNotice(null);
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();
         popupRef.current = null;
@@ -204,23 +232,82 @@ export const AccountView: React.FC<AccountViewProps> = ({
       }
     };
 
+    const unsubDeepLinks = subscribeAuthDeepLinks((link) => {
+      if (link.kind === 'discord') {
+        setConnectingDiscord(false);
+        if (link.status === 'ok') {
+          const acc: LocalDiscordAccount = {
+            id: link.userId || 'discord-oauth',
+            username: link.user || 'Discord Listener',
+            mode: 'oauth',
+            connectedAt: Date.now(),
+          };
+          saveLocalDiscordAccount(acc);
+          setLocalDiscord(acc);
+          setDiscordConnected(true);
+          setOauthError(null);
+          setAuthInfoNotice(
+            lang === 'en'
+              ? `Connected Discord account: ${acc.username}`
+              : `เชื่อมต่อบัญชี Discord (${acc.username}) เรียบร้อยแล้ว`
+          );
+        } else {
+          setOauthError(link.error || (lang === 'en' ? 'Discord sign-in failed' : 'เชื่อมต่อ Discord ไม่สำเร็จ'));
+        }
+      } else if (link.kind === 'google') {
+        if (link.status === 'ok') {
+          setAuthLocalError(null);
+          setAuthInfoNotice(
+            lang === 'en'
+              ? 'Returned from browser sign-in. Refreshing session...'
+              : 'กลับจากเบราว์เซอร์หลักแล้ว กำลังตรวจสอบสถานะบัญชี...'
+          );
+        } else if (link.error) {
+          setAuthLocalError(link.error);
+        }
+      }
+    });
+
     window.addEventListener('message', handleMessage);
     return () => {
       window.removeEventListener('message', handleMessage);
+      unsubDeepLinks();
       stopPolling();
     };
-  }, []);
+  }, [lang]);
 
   const handleConnectDiscord = async () => {
     setOauthError(null);
+    setAuthInfoNotice(null);
     setConnectingDiscord(true);
     try {
-      const res = await fetch('/api/auth/url', { credentials: 'include' });
+      const endpoint = isPackaged ? '/api/auth/url?client=app' : '/api/auth/url';
+      const res = await fetch(endpoint, { credentials: 'include' });
       if (!res.ok) {
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(errBody?.error || `Discord OAuth request failed (HTTP ${res.status})`);
       }
       const { url } = (await res.json()) as { url: string };
+
+      if (isPackaged) {
+        const opened = await openAuthInExternalBrowser(url);
+        setConnectingDiscord(false);
+        if (opened) {
+          setAuthInfoNotice(
+            lang === 'en'
+              ? 'Opened Discord authorization in your system browser. After approving, you will return via heavenmusic:// — or use Quick Connect below.'
+              : 'เปิดหน้าขอสิทธิ์ Discord ในเบราว์เซอร์หลักแล้ว หลังยืนยันระบบจะพากลับแอปผ่าน heavenmusic:// หรือใช้การเชื่อมต่อด่วนด้านล่างได้ทันที'
+          );
+        } else {
+          setShowQuickConnect(true);
+          setOauthError(
+            lang === 'en'
+              ? 'Could not launch external browser. Use Quick Connect User ID below instead.'
+              : 'ไม่สามารถเปิดเบราว์เซอร์ภายนอกได้ กรุณาใช้เชื่อมต่อด่วนด้านล่างแทน'
+          );
+        }
+        return;
+      }
 
       const popup = window.open(url, 'discord_oauth_popup', 'width=600,height=700');
       if (!popup) {
@@ -251,25 +338,85 @@ export const AccountView: React.FC<AccountViewProps> = ({
       }, 500);
     } catch (err) {
       setConnectingDiscord(false);
+      setShowQuickConnect(true);
       setOauthError(err instanceof Error ? err.message : 'Discord OAuth error');
     }
   };
 
   const handleDisconnectDiscord = async () => {
+    saveLocalDiscordAccount(null);
+    setLocalDiscord(null);
+    setAuthInfoNotice(null);
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-      setDiscordConnected(false);
     } catch {
-      setDiscordConnected(false);
+      // ignore
     }
+    setDiscordConnected(false);
+  };
+
+  const handleQuickConnectSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedId = quickDiscordId.trim().replace(/[^\w.-]/g, '').slice(0, 40);
+    const cleanedName = quickDiscordName.trim().slice(0, 60);
+    if (!cleanedId && !cleanedName) {
+      setOauthError(
+        lang === 'en'
+          ? 'Please enter a Discord User ID or display name.'
+          : 'กรุณากรอก Discord User ID หรือชื่อผู้ใช้'
+      );
+      return;
+    }
+    const acc: LocalDiscordAccount = {
+      id: cleanedId || `local_${Date.now().toString(36)}`,
+      username: cleanedName || cleanedId,
+      mode: cleanedId ? 'quick-id' : 'local',
+      connectedAt: Date.now(),
+    };
+    saveLocalDiscordAccount(acc);
+    setLocalDiscord(acc);
+    setDiscordConnected(true);
+    setOauthError(null);
+    setAuthInfoNotice(
+      lang === 'en'
+        ? `Connected "${acc.username}" locally.`
+        : `เชื่อมต่อบัญชี "${acc.username}" ในเครื่องเรียบร้อยแล้ว`
+    );
+    setQuickDiscordId('');
+    setQuickDiscordName('');
+  };
+
+  const handleUseLocalAccount = () => {
+    const fallbackName = account.displayName?.trim() || 'Heaven Listener';
+    const acc: LocalDiscordAccount = {
+      id: `local_${Date.now().toString(36)}`,
+      username: fallbackName,
+      mode: 'local',
+      connectedAt: Date.now(),
+    };
+    saveLocalDiscordAccount(acc);
+    setLocalDiscord(acc);
+    setDiscordConnected(true);
+    setOauthError(null);
+    setAuthInfoNotice(
+      lang === 'en'
+        ? `Using local account "${fallbackName}".`
+        : `ใช้งานบัญชีในเครื่อง "${fallbackName}" เรียบร้อยแล้ว`
+    );
   };
 
   const handleConnectGoogle = async () => {
     setAuthLocalError(null);
+    setAuthInfoNotice(null);
     try {
       await onSignInGoogle();
     } catch (err) {
-      setAuthLocalError(formatFirebaseAuthError(err, lang));
+      const raw = err instanceof Error ? err.message : String(err || '');
+      if (raw.includes('auth/external-browser-opened')) {
+        setAuthInfoNotice(formatFirebaseAuthError(err, lang));
+      } else {
+        setAuthLocalError(formatFirebaseAuthError(err, lang));
+      }
     }
   };
 
@@ -449,6 +596,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
           )}
         </div>
 
+        {authInfoNotice && (
+          <div className="rounded-2xl bg-sky-500/10 border border-sky-500/30 p-3 text-xs text-sky-700 dark:text-sky-300">
+            {authInfoNotice}
+          </div>
+        )}
+
         {combinedAuthError && (
           <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-600 dark:text-rose-300">
             {combinedAuthError}
@@ -506,7 +659,15 @@ export const AccountView: React.FC<AccountViewProps> = ({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-zinc-900 dark:text-white">Discord Rich Presence</p>
                 <p className="text-xs text-zinc-500 dark:text-white/50 truncate">
-                  {discordConnected ? (lang === 'en' ? 'Active & Synced' : 'เชื่อมต่อสถานะเรียบร้อย') : 'Discord OAuth'}
+                  {discordConnected
+                    ? localDiscord
+                      ? `${localDiscord.username}${localDiscord.mode === 'quick-id' ? ' · Quick ID' : localDiscord.mode === 'local' ? ' · Local' : ''}`
+                      : lang === 'en'
+                      ? 'Active & Synced'
+                      : 'เชื่อมต่อสถานะเรียบร้อย'
+                    : isPackaged
+                    ? `${authPlatform === 'electron' ? 'Desktop' : 'Android'} · Browser / Quick Connect`
+                    : 'Discord OAuth'}
                 </p>
               </div>
             </div>
@@ -531,6 +692,67 @@ export const AccountView: React.FC<AccountViewProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* Inline Quick Connect User ID / Local Account Fallback (Electron / Android & OAuth fallback) */}
+        <div className="rounded-2xl bg-zinc-50 dark:bg-[#101015] border border-zinc-200/80 dark:border-white/[0.08] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-zinc-900 dark:text-white">
+                {lang === 'en' ? 'Quick Connect User ID / Local Account' : 'เชื่อมต่อด่วน (User ID / บัญชีในเครื่อง)'}
+              </p>
+              <p className="text-[11px] text-zinc-500 dark:text-white/50">
+                {lang === 'en'
+                  ? `Fallback for ${authPlatform === 'web' ? 'browsers' : `${authPlatform === 'electron' ? 'Windows Desktop' : 'Android APK'} builds`} when deep links are not yet configured`
+                  : 'ทางเลือกสำรองสำหรับ Windows / Android เมื่อยังไม่ได้ตั้งค่า Redirect URI หรือ Deep Link'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowQuickConnect((v) => !v)}
+              className="text-xs font-semibold text-[#5865F2] hover:underline shrink-0"
+            >
+              {showQuickConnect ? (lang === 'en' ? 'Hide' : 'ซ่อน') : lang === 'en' ? 'Open' : 'ตั้งค่าด่วน'}
+            </button>
+          </div>
+
+          {showQuickConnect && (
+            <form onSubmit={handleQuickConnectSubmit} className="space-y-2.5 pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={quickDiscordId}
+                  onChange={(e) => setQuickDiscordId(e.target.value)}
+                  placeholder={lang === 'en' ? 'Discord User ID (optional)' : 'Discord User ID (ไม่บังคับ)'}
+                  aria-label="Discord User ID"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs text-zinc-900 dark:text-white focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={quickDiscordName}
+                  onChange={(e) => setQuickDiscordName(e.target.value)}
+                  placeholder={lang === 'en' ? 'Display Name / Handle' : 'ชื่อที่แสดง / Handle'}
+                  aria-label="Quick Connect Display Name"
+                  className="h-9 rounded-xl bg-white dark:bg-[#16161e] border border-zinc-200 dark:border-white/[0.1] px-3 text-xs text-zinc-900 dark:text-white focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="h-9 rounded-full bg-[#5865F2] text-white px-4 text-xs font-semibold hover:bg-[#4752C4] transition-colors"
+                >
+                  {lang === 'en' ? 'Save Quick Connect' : 'บันทึกเชื่อมต่อด่วน'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUseLocalAccount}
+                  className="h-9 rounded-full border border-zinc-300 dark:border-white/15 px-4 text-xs font-semibold text-zinc-700 dark:text-white/85 hover:bg-zinc-200/70 dark:hover:bg-white/10 transition-colors"
+                >
+                  {lang === 'en' ? 'Use Local Account Now' : 'ใช้บัญชีในเครื่องทันที'}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
 
         {/* Email & Password Cloud Sign-In / Register */}

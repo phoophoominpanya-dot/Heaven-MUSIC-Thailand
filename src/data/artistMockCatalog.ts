@@ -20,92 +20,106 @@ export function getShowcaseArtistIfMatched(_name: string): ArtistProfile | null 
  * descriptions, fallback MVs when API returns none) render gracefully using real artwork only.
  */
 export function enrichArtistProfile(profile: ArtistProfile, lang: AppLanguage = 'th'): ArtistProfile {
-  const primaryArt = profile.albums[0]?.artwork || profile.tracks[0]?.artwork || profile.artwork;
+  const safeName = profile?.name || 'Artist';
+  const safeAlbums = Array.isArray(profile?.albums) ? profile.albums : [];
+  const safeTracks = Array.isArray(profile?.tracks) ? profile.tracks : [];
+  const safeSingles = Array.isArray(profile?.singlesAndEps) ? profile.singlesAndEps : [];
+  const safeLive = Array.isArray(profile?.liveAlbums) ? profile.liveAlbums : [];
+  const safeCompilations = Array.isArray(profile?.compilations) ? profile.compilations : [];
+  const safeAppearsOn = Array.isArray(profile?.appearsOn) ? profile.appearsOn : [];
+  const safeVideos = Array.isArray(profile?.musicVideos) ? profile.musicVideos : [];
+  const safePlaylists = Array.isArray(profile?.artistPlaylists) ? profile.artistPlaylists : [];
+
+  const primaryArt = safeAlbums[0]?.artwork || safeSingles[0]?.artwork || safeTracks[0]?.artwork || profile?.artwork || '';
   const secondaryArt =
-    profile.albums[1]?.artwork ||
-    profile.singlesAndEps?.[0]?.artwork ||
-    profile.tracks[1]?.artwork ||
+    safeAlbums[1]?.artwork ||
+    safeSingles[0]?.artwork ||
+    safeTracks[1]?.artwork ||
     primaryArt;
-  const thirdArt = profile.tracks[2]?.artwork || secondaryArt || primaryArt;
+  const thirdArt = safeTracks[2]?.artwork || secondaryArt || primaryArt;
 
   const builtPlaylists: ArtistPlaylistItem[] =
-    profile.artistPlaylists && profile.artistPlaylists.length > 0
-      ? profile.artistPlaylists
-      : profile.tracks.length > 0
+    safePlaylists.length > 0
+      ? safePlaylists
+      : safeTracks.length > 0
       ? [
           {
-            id: `pl-essentials-${profile.name}`,
-            title: `${profile.name} Essentials`,
+            id: `pl-essentials-${safeName}`,
+            title: `${safeName} Essentials`,
             subtitle:
               lang === 'en'
-                ? `Top hits and signature tracks by ${profile.name}`
-                : `รวมเพลงฮิตและแทร็กเด่นของ ${profile.name}`,
+                ? `Top hits and signature tracks by ${safeName}`
+                : `รวมเพลงฮิตและแทร็กเด่นของ ${safeName}`,
             artwork: primaryArt,
-            tracks: profile.tracks.slice(0, 8),
+            tracks: safeTracks.slice(0, 8),
           },
-          ...(profile.tracks.length >= 4
+          ...(safeTracks.length >= 4
             ? [
                 {
-                  id: `pl-deep-${profile.name}`,
-                  title: `${profile.name}: Deep Cuts & Replay`,
+                  id: `pl-deep-${safeName}`,
+                  title: `${safeName}: Deep Cuts & Replay`,
                   subtitle:
                     lang === 'en'
                       ? 'Continuous playback with seamless flow'
                       : 'ฟังยาวต่อเนื่องแบบไม่สะดุด',
                   artwork: secondaryArt,
-                  tracks: [...profile.tracks.slice(3), ...profile.tracks.slice(0, 3)],
+                  tracks: [...safeTracks.slice(3), ...safeTracks.slice(0, 3)],
                 },
               ]
             : []),
         ]
       : [];
 
-  const enrichedAlbums = (profile.albums || []).map((alb, idx) => ({
+  const enrichedAlbums = safeAlbums.map((alb, idx) => ({
     ...alb,
     description:
-      alb.description ||
+      alb?.description ||
       (idx === 0
         ? lang === 'en'
-          ? `Featured album from ${profile.name} (${alb.year || 'Latest'}) showcasing signature sound and storytelling${
-              alb.trackCount ? ` across ${alb.trackCount} tracks` : ''
+          ? `Featured album from ${safeName} (${alb?.year || 'Latest'}) showcasing signature sound and storytelling${
+              alb?.trackCount ? ` across ${alb.trackCount} tracks` : ''
             }.`
-          : `อัลบั้มเด่นจาก ${profile.name} (${alb.year || 'ล่าสุด'}) ที่รวบรวมซาวด์และเรื่องราวอันเป็นเอกลักษณ์ไว้ครบถ้วน${
-              alb.trackCount ? ` จำนวน ${alb.trackCount} แทร็ก` : ''
+          : `อัลบั้มเด่นจาก ${safeName} (${alb?.year || 'ล่าสุด'}) ที่รวบรวมซาวด์และเรื่องราวอันเป็นเอกลักษณ์ไว้ครบถ้วน${
+              alb?.trackCount ? ` จำนวน ${alb.trackCount} แทร็ก` : ''
             }`
         : undefined),
   }));
 
   const fallbackMvs: MusicVideoItem[] =
-    profile.musicVideos && profile.musicVideos.length > 0
-      ? profile.musicVideos
-      : profile.tracks.slice(0, 3).map((t, idx) => ({
+    safeVideos.length > 0
+      ? safeVideos
+      : safeTracks.slice(0, 3).map((t, idx) => ({
           id: `mv-fallback-${t.id}`,
           title: `${t.title} (Official Video)`,
-          artist: profile.name,
+          artist: safeName,
           artwork: [t.artwork || primaryArt, secondaryArt, thirdArt][idx % 3] || primaryArt,
-          year: profile.albums[0]?.year || '2025',
+          year: safeAlbums[0]?.year || '2025',
           duration: t.duration || 210,
           track: t,
         }));
 
-  const pinnedArt = getPinnedArtistPortrait(profile.name);
-  const lockedArt = pinnedArt || profile.artwork || profile.heroBackdrop || primaryArt;
+  const pinnedArt = getPinnedArtistPortrait(safeName);
+  const lockedArt = pinnedArt || profile?.artwork || profile?.heroBackdrop || primaryArt;
   const resolvedMotionVideo =
-    profile.motionVideoUrl ||
-    profile.musicVideos?.find((mv) => Boolean(mv.previewUrl))?.previewUrl ||
-    fallbackMvs.find((mv) => Boolean(mv.previewUrl))?.previewUrl;
+    profile?.motionVideoUrl ||
+    safeVideos.find((mv) => Boolean(mv?.previewUrl))?.previewUrl ||
+    fallbackMvs.find((mv) => Boolean(mv?.previewUrl))?.previewUrl;
 
   return {
     ...profile,
+    name: safeName,
+    genre: profile?.genre || 'Music',
+    bio: profile?.bio || '',
     artwork: lockedArt,
     heroBackdrop: lockedArt,
-    heroIsWide: pinnedArt ? false : profile.heroIsWide,
+    heroIsWide: pinnedArt ? false : profile?.heroIsWide,
     motionVideoUrl: resolvedMotionVideo,
+    tracks: safeTracks,
     albums: enrichedAlbums,
-    singlesAndEps: profile.singlesAndEps || [],
-    liveAlbums: profile.liveAlbums || [],
-    compilations: profile.compilations || [],
-    appearsOn: profile.appearsOn || [],
+    singlesAndEps: safeSingles,
+    liveAlbums: safeLive,
+    compilations: safeCompilations,
+    appearsOn: safeAppearsOn,
     musicVideos: fallbackMvs,
     artistPlaylists: builtPlaylists,
   };

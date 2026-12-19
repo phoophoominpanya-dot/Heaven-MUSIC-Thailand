@@ -10,4 +10,10 @@ contextBridge.exposeInMainWorld('heavenDesktop', {
     ipcRenderer.on('window:maximized', handler);
     return () => ipcRenderer.removeListener('window:maximized', handler);
   },
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', String(url || '')),
+  onDeepLink: (callback) => {
+    const handler = (_event, url) => callback(String(url || ''));
+    ipcRenderer.on('auth:deep-link', handler);
+    return () => ipcRenderer.removeListener('auth:deep-link', handler);
+  },
 });

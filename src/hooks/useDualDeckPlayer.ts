@@ -980,45 +980,31 @@ export function useDualDeckPlayer(
     let consecutiveErrors = 0;
 
     const triggerFailureFallbackOrReport = async (failedTrack: TrackItem) => {
-      const defaultCloud: CloudHealthContext = optionsRef.current?.cloudHealth || {
-        isConfigured: false,
-        isSignedIn: false,
-        isSyncing: false,
-        cloudError: null,
-      };
-      const report = await runPrePlayHealthCheck({
-        track: failedTrack,
-        deckAReady: Boolean(deckARef.current),
-        deckBReady: Boolean(deckBRef.current),
-        cloud: defaultCloud,
-        forceDeepLyricsCheck: true,
-      });
-      setLastHealthReport(report);
-
       setIsBuffering(false);
       consecutiveErrors += 1;
-      const maxSkips = stateRef.current.autoplay
-        ? 3
-        : Math.min(2, Math.max(1, stateRef.current.queue.length));
 
-      if (shouldAutoPlayRef.current && consecutiveErrors < maxSkips && stateRef.current.queue.length > 1) {
+      const audioMsg = 'ไม่พบไฟล์เสียงของเพลงนี้';
+      optionsRef.current?.onPlaybackUnrecoverable?.(
+        buildHelpCenterIssue({
+          track: failedTrack,
+          pageContext: optionsRef.current?.pageContext || 'Music Player',
+          errorMessage: audioMsg,
+          checks: [],
+        })
+      );
+
+      const queueLen = stateRef.current.queue.length;
+      const maxSkips = stateRef.current.autoplay
+        ? Math.max(5, Math.min(queueLen, 8))
+        : Math.min(Math.max(1, queueLen), 5);
+
+      if (shouldAutoPlayRef.current && consecutiveErrors < maxSkips && queueLen > 1) {
         window.setTimeout(() => {
           void nextTrackRef.current(true);
         }, 450);
       } else {
         shouldAutoPlayRef.current = false;
         setIsPlaying(false);
-        const audioMsg =
-          report.checks.find((c) => c.status === 'failed')?.detail ||
-          'Audio stream unavailable after automatic backup recovery.';
-        optionsRef.current?.onPlaybackUnrecoverable?.(
-          buildHelpCenterIssue({
-            track: failedTrack,
-            pageContext: optionsRef.current?.pageContext || 'Music Player',
-            errorMessage: audioMsg,
-            checks: report.checks,
-          })
-        );
       }
     };
 

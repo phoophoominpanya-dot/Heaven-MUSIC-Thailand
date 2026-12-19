@@ -71,10 +71,9 @@ export const DesktopTitlebar: React.FC<DesktopTitlebarProps> = ({
 
   return (
     <div
-      data-tauri-drag-region={hasNativeShellControls ? true : undefined}
       onDoubleClick={() => void handleToggleMaximize()}
       style={dragStyle}
-      className={`${hasNativeShellControls ? 'pywebview-drag-region ' : ''}flex h-[34px] shrink-0 items-center justify-between pl-4 pr-1 select-none z-50 transition-colors duration-300 ${
+      className={`flex h-[34px] shrink-0 items-center justify-between pl-4 pr-1 select-none z-50 transition-colors duration-300 ${
         isFullPlayerOpen
           ? 'bg-[#09090c]/88 text-white border-b border-white/[0.08] backdrop-blur-md'
           : 'bg-[#f5f6f8] dark:bg-[#09090c] text-zinc-700 dark:text-white/80 border-b border-zinc-200/80 dark:border-white/[0.06]'

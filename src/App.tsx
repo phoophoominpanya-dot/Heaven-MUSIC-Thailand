@@ -20,6 +20,7 @@ import { DesktopTitlebar } from './components/DesktopTitlebar';
 import { FloatingDock } from './components/FloatingDock';
 import { FullPlayerModal } from './components/FullPlayerModal';
 import { HelpCenterModal } from './components/HelpCenterModal';
+import { MyProfileModal } from './components/MyProfileModal';
 import { ShareLyricsModal, TrackContextMenu } from './components/TrackContextMenu';
 import { AccountView } from './components/views/AccountView';
 import { ArtistsView } from './components/views/ArtistsView';
@@ -33,6 +34,7 @@ import { useLibrary } from './hooks/useLibrary';
 import { usePageVisibility } from './hooks/usePageVisibility';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useTrackAccentColor } from './hooks/useTrackAccentColor';
+import { fetchHomeCatalogClient } from './utils/clientCatalog';
 import { type AppLanguage, LanguageProvider, useI18n } from './i18n/useTranslation';
 import type {
   AnimationLevel,
@@ -48,6 +50,7 @@ import type {
 } from './types/music';
 import { detectDevicePerformance, resolveEffectivePerformanceTier } from './utils/devicePerformance';
 import { getPinnedArtistPortrait } from './utils/mediaCache';
+import { loadCustomProfile } from './utils/userProfileStore';
 
 const TabTransitionShell: React.FC<{ animate: boolean; children: React.ReactNode }> = ({ animate, children }) => {
   const [settled, setSettled] = useState(!animate);
@@ -162,14 +165,84 @@ function AppContent({
   const [helpCenterIssue, setHelpCenterIssue] = useState<HelpCenterIssue | null>(null);
   const [isRetryingHelpIssue, setIsRetryingHelpIssue] = useState(false);
   const [isMvPlaying, setIsMvPlaying] = useState(false);
-  const [activeTab, setActiveTab] = useState<AppTab>('listen');
-  const [selectedArtistName, setSelectedArtistName] = useState<string | null>(null);
+  const parseHashRoute = useCallback((): { tab: AppTab; artist: string | null; artistId: string | null } => {
+    if (typeof window === 'undefined') return { tab: 'listen', artist: null, artistId: null };
+    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+    if (!rawHash) return { tab: 'listen', artist: null, artistId: null };
+    const [pathPart, queryPart = ''] = rawHash.split('?');
+    const parts = pathPart.split('/').filter(Boolean);
+    const first = (parts[0] || '').toLowerCase();
+    const params = new URLSearchParams(queryPart);
+    const artistId = params.get('id')?.trim() || null;
+
+    if ((first === 'artist' || first === 'artists') && parts[1]) {
+      try {
+        return {
+          tab: 'artists',
+          artist: decodeURIComponent(parts.slice(1).join('/')),
+          artistId,
+        };
+      } catch (err) {
+        console.warn('[ArtistProfile] Failed to decode artist hash param:', parts[1], err);
+        return { tab: 'artists', artist: parts.slice(1).join('/'), artistId };
+      }
+    }
+    const validTabs: AppTab[] = ['listen', 'browse', 'artists', 'library', 'settings', 'account'];
+    if (validTabs.includes(first as AppTab)) {
+      return { tab: first as AppTab, artist: null, artistId: null };
+    }
+    return { tab: 'listen', artist: null, artistId: null };
+  }, []);
+
+  const initialRouteRef = useRef<{ tab: AppTab; artist: string | null; artistId: string | null } | null>(null);
+  if (initialRouteRef.current === null) {
+    initialRouteRef.current = (() => {
+      if (typeof window === 'undefined') return { tab: 'listen', artist: null, artistId: null };
+      const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (!rawHash) return { tab: 'listen', artist: null, artistId: null };
+      const [pathPart, queryPart = ''] = rawHash.split('?');
+      const parts = pathPart.split('/').filter(Boolean);
+      const first = (parts[0] || '').toLowerCase();
+      const params = new URLSearchParams(queryPart);
+      const artistId = params.get('id')?.trim() || null;
+      if ((first === 'artist' || first === 'artists') && parts[1]) {
+        try {
+          return { tab: 'artists', artist: decodeURIComponent(parts.slice(1).join('/')), artistId };
+        } catch {
+          return { tab: 'artists', artist: parts.slice(1).join('/'), artistId };
+        }
+      }
+      const valid: AppTab[] = ['listen', 'browse', 'artists', 'library', 'settings', 'account'];
+      return { tab: valid.includes(first as AppTab) ? (first as AppTab) : 'listen', artist: null, artistId: null };
+    })();
+  }
+
+  const [activeTab, setActiveTab] = useState<AppTab>(initialRouteRef.current.tab);
+  const [selectedArtistName, setSelectedArtistName] = useState<string | null>(initialRouteRef.current.artist);
+  const [selectedArtistId, setSelectedArtistId] = useState<string | null>(initialRouteRef.current.artistId);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleHashChange = () => {
+      const next = parseHashRoute();
+      setActiveTab(next.tab);
+      setSelectedArtistName(next.artist);
+      setSelectedArtistId(next.artistId);
+      if (!next.artist) {
+        setSelectedArtistArtwork(null);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [parseHashRoute]);
 
   const [contextMenuTarget, setContextMenuTarget] = useState<{
     track: TrackItem;
     anchor: { x: number; y: number } | null;
   } | null>(null);
   const [shareLyricsTrack, setShareLyricsTrack] = useState<TrackItem | null>(null);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string>(() => loadCustomProfile().avatarDataUrl);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -213,7 +286,8 @@ function AppContent({
     cloudHealth,
     pageContext: currentPageContext,
     onAutoRecovered: (msg) => showToast(msg),
-    onPlaybackUnrecoverable: (issue) => setHelpCenterIssue(issue),
+    onPlaybackUnrecoverable: () =>
+      showToast(lang === 'en' ? 'Audio unavailable for this track' : 'ไม่พบไฟล์เสียงของเพลงนี้'),
   });
   const isVisible = usePageVisibility();
   const { isInstallable, isInstalled, install } = usePWAInstall();
@@ -458,15 +532,34 @@ function AppContent({
     setIsHomeLoading(true);
     (async () => {
       try {
-        const res = await fetch(`/api/home?lang=${lang}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        const payload: HomePayload = {
-          playlists: data.playlists || [],
-          artists: data.artists || [],
-          featuredTracks: data.featuredTracks || [],
-          calmTracks: data.calmTracks || [],
-        };
+        let payload: HomePayload | null = null;
+        try {
+          const res = await fetch(`/api/home?lang=${lang}`);
+          if (res.ok) {
+            const data = await res.json();
+            payload = {
+              playlists: Array.isArray(data.playlists) ? data.playlists : [],
+              artists: Array.isArray(data.artists) ? data.artists : [],
+              featuredTracks: Array.isArray(data.featuredTracks) ? data.featuredTracks : [],
+              calmTracks: Array.isArray(data.calmTracks) ? data.calmTracks : [],
+            };
+          }
+        } catch {
+          payload = null;
+        }
+
+        if (!payload || payload.playlists.length === 0 || payload.artists.length === 0) {
+          const clientHome = await fetchHomeCatalogClient(lang);
+          payload = {
+            playlists: payload?.playlists.length ? payload.playlists : clientHome.playlists,
+            artists: payload?.artists.length ? payload.artists : clientHome.artists,
+            featuredTracks: payload?.featuredTracks.length
+              ? payload.featuredTracks
+              : clientHome.featuredTracks,
+            calmTracks: payload?.calmTracks.length ? payload.calmTracks : clientHome.calmTracks,
+          };
+        }
+
         homeResponseCache.set(lang, payload);
         if (!cancelled) {
           setHomeData(payload);
@@ -515,13 +608,30 @@ function AppContent({
   }, [player, isFullPlayerOpen, isTimerMenuOpen]);
 
   const handleOpenArtist = useCallback(
-    (name: string, preferredArtwork?: string) => {
-      const pinned = getPinnedArtistPortrait(name);
-      const normalized = name.trim().toLowerCase();
+    (name: string, preferredArtwork?: string, artistId?: string) => {
+      const cleanName = (name || '').trim();
+      if (!cleanName) {
+        console.warn('[ArtistProfile] Ignored empty artist click');
+        return;
+      }
+      const pinned = getPinnedArtistPortrait(cleanName);
+      const normalized = cleanName.toLowerCase();
       const matched = homeData.artists.find((a) => a.name.trim().toLowerCase() === normalized);
+      const resolvedId = artistId?.trim() || matched?.id || null;
+      console.info('[ArtistProfile] Opening artist:', {
+        artistName: cleanName,
+        artistId: resolvedId,
+      });
       setSelectedArtistArtwork(pinned || preferredArtwork || matched?.artwork || null);
-      setSelectedArtistName(name);
+      setSelectedArtistName(cleanName);
+      setSelectedArtistId(resolvedId);
       setActiveTab('artists');
+      if (typeof window !== 'undefined') {
+        const nextHash = `#/artist/${encodeURIComponent(cleanName)}${
+          resolvedId ? `?id=${encodeURIComponent(resolvedId)}` : ''
+        }`;
+        if (window.location.hash !== nextHash) window.location.hash = nextHash;
+      }
     },
     [homeData.artists]
   );
@@ -530,16 +640,33 @@ function AppContent({
     setActiveTab(tab);
     if (tab !== 'artists') {
       setSelectedArtistName(null);
+      setSelectedArtistId(null);
       setSelectedArtistArtwork(null);
+    }
+    if (typeof window !== 'undefined') {
+      const nextHash = `#/${tab}`;
+      if (window.location.hash !== nextHash) window.location.hash = nextHash;
     }
   }, []);
 
   const handleBrowseSearch = useCallback(() => handleNavigateTab('browse'), [handleNavigateTab]);
   const handleSeeAllArtists = useCallback(() => handleNavigateTab('artists'), [handleNavigateTab]);
 
-  const handleSelectArtist = useCallback((name: string | null, art?: string) => {
-    setSelectedArtistName(name);
+  const handleSelectArtist = useCallback((name: string | null, art?: string, artistId?: string) => {
+    const cleanName = name ? name.trim() : null;
+    const resolvedId = artistId?.trim() || null;
+    if (cleanName) {
+      console.info('[ArtistProfile] Selected artist:', { artistName: cleanName, artistId: resolvedId });
+    }
+    setSelectedArtistName(cleanName);
+    setSelectedArtistId(cleanName ? resolvedId : null);
     setSelectedArtistArtwork(art || null);
+    if (typeof window !== 'undefined') {
+      const nextHash = cleanName
+        ? `#/artist/${encodeURIComponent(cleanName)}${resolvedId ? `?id=${encodeURIComponent(resolvedId)}` : ''}`
+        : '#/artists';
+      if (window.location.hash !== nextHash) window.location.hash = nextHash;
+    }
   }, []);
 
   const handleShuffleTracks = useCallback(
@@ -794,6 +921,26 @@ function AppContent({
           >
             <User size={15} />
           </button>
+
+          <button
+            type="button"
+            onClick={() => setIsProfileOpen(true)}
+            aria-label={lang === 'en' ? 'My Profile' : 'โปรไฟล์ของฉัน'}
+            title={lang === 'en' ? 'My Profile' : 'โปรไฟล์ของฉัน'}
+            className="tactile-btn flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 shadow-sm dark:shadow-none transition-transform hover:scale-105 bg-zinc-900 dark:bg-[#1a1a24] text-xs font-bold text-white"
+            style={{ borderColor: library.account.accentColor || '#f43f5e' }}
+          >
+            {customAvatarUrl ? (
+              <img
+                src={customAvatarUrl}
+                alt={library.account.displayName || 'Profile'}
+                className="h-full w-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              (library.account.displayName || 'H').trim().charAt(0).toUpperCase() || 'H'
+            )}
+          </button>
         </div>
       </header>
 
@@ -921,7 +1068,13 @@ function AppContent({
             <ArtistsView
               artists={homeData.artists}
               featuredTracks={homeData.featuredTracks}
+              libraryTracks={[
+                ...library.favorites,
+                ...library.recentlyPlayed,
+                ...library.playlists.flatMap((pl) => pl.tracks || []),
+              ]}
               selectedArtistName={selectedArtistName}
+              selectedArtistId={selectedArtistId}
               lockedArtistArtwork={selectedArtistArtwork}
               batterySaver={batterySaver}
               animationLevel={animationLevel}
@@ -1205,6 +1358,35 @@ function AppContent({
           });
         }}
         onSkipTrack={() => void player.nextTrack(true)}
+        onNotify={showToast}
+      />
+
+      <MyProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        lang={lang}
+        fallbackDisplayName={library.account.displayName}
+        fallbackHandle={library.account.handle}
+        fallbackBio={library.account.moodNote}
+        fallbackAccentColor={library.account.accentColor}
+        totalPlays={library.totalPlays}
+        recentlyPlayed={library.recentlyPlayed}
+        favorites={library.favorites}
+        playlistsCount={library.playlists.length}
+        onPlayTrack={(tr) => void player.playTrack(tr)}
+        onOpenAccount={() => {
+          setIsProfileOpen(false);
+          handleNavigateTab('account');
+        }}
+        onProfileSaved={(profile) => {
+          setCustomAvatarUrl(profile.avatarDataUrl || '');
+          library.updateAccount({
+            displayName: profile.displayName || library.account.displayName,
+            handle: profile.handle || library.account.handle,
+            moodNote: profile.bio ?? library.account.moodNote,
+            accentColor: profile.accentColor || library.account.accentColor,
+          });
+        }}
         onNotify={showToast}
       />
 

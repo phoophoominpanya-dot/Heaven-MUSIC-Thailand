@@ -19,6 +19,7 @@ import type {
   PerformanceTier,
   TrackItem,
 } from '../types/music';
+import { fetchMusicVideoClient } from '../utils/clientCatalog';
 import { detectDevicePerformance } from '../utils/devicePerformance';
 import { ArtworkImage } from './ArtworkImage';
 import { SlimSlider } from './SlimSlider';
@@ -124,24 +125,42 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
 
     (async () => {
       try {
-        const params = new URLSearchParams({
-          title: video.title,
-          artist: video.artist,
-        });
-        if (video.videoId) params.set('videoId', video.videoId);
-        if (video.previewUrl) params.set('previewUrl', video.previewUrl);
-        const res = await fetch(`/api/mv-streams?${params.toString()}`);
-        if (!res.ok) throw new Error('MV fetch failed');
-        const json = (await res.json()) as MvStreamsResponse;
-        if (!cancelled) {
-          if (Array.isArray(json.streams) && json.streams.length > 0) {
-            setStreams(json.streams);
+        let gotVideo = Boolean(video.previewUrl);
+        try {
+          const params = new URLSearchParams({
+            title: video.title,
+            artist: video.artist,
+          });
+          if (video.videoId) params.set('videoId', video.videoId);
+          if (video.previewUrl) params.set('previewUrl', video.previewUrl);
+          const res = await fetch(`/api/mv-streams?${params.toString()}`);
+          if (res.ok) {
+            const json = (await res.json()) as MvStreamsResponse;
+            if (!cancelled) {
+              if (Array.isArray(json.streams) && json.streams.length > 0) {
+                setStreams(json.streams);
+                gotVideo = true;
+              }
+              if (json.duration && json.duration > 0) {
+                setDuration(json.duration);
+              }
+              if (json.fallbackPreviewUrl) {
+                setFallbackPreviewUrl(json.fallbackPreviewUrl);
+                gotVideo = true;
+              }
+            }
           }
-          if (json.duration && json.duration > 0) {
-            setDuration(json.duration);
-          }
-          if (json.fallbackPreviewUrl) {
-            setFallbackPreviewUrl(json.fallbackPreviewUrl);
+        } catch {
+          // fall through to iTunes Music Video API
+        }
+
+        if (!gotVideo && !cancelled) {
+          const itunesMv = await fetchMusicVideoClient(video.title, video.artist);
+          if (!cancelled && itunesMv?.videoUrl) {
+            setFallbackPreviewUrl(itunesMv.videoUrl);
+            if (itunesMv.duration && itunesMv.duration > 0) {
+              setDuration(itunesMv.duration);
+            }
           }
         }
       } catch {

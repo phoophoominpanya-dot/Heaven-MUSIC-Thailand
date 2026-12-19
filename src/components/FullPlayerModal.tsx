@@ -96,7 +96,7 @@ interface FullPlayerModalProps {
   onToggleFavorite: () => void;
   onToggleOffline: () => void;
   onAddToPlaylist: (playlistId: string, track: TrackItem) => void;
-  onViewArtist: (artist: string) => void;
+  onViewArtist: (artist: string, preferredArtwork?: string, artistId?: string) => void;
   onDetectExplicit?: (trackId: string) => void;
 }
 
@@ -212,19 +212,26 @@ export const FullPlayerModal: React.FC<FullPlayerModalProps> = ({
     return artistName.split(/,|&|feat\.|ft\.|x\s/i)[0]?.trim() || artistName;
   }, [artistName]);
 
+  const matchedArtistObj = useMemo(() => {
+    if (!primaryArtistName) return null;
+    const lower = primaryArtistName.toLowerCase();
+    return (
+      artists.find((a) => {
+        const n = a.name.trim().toLowerCase();
+        return n === lower || n.includes(lower) || lower.includes(n);
+      }) || null
+    );
+  }, [artists, primaryArtistName]);
+
   const matchedArtistPortrait = useMemo(() => {
     if (!primaryArtistName) return '';
     const lower = primaryArtistName.toLowerCase();
-    const found = artists.find((a) => {
-      const n = a.name.trim().toLowerCase();
-      return n === lower || n.includes(lower) || lower.includes(n);
-    });
-    if (found?.artwork) {
-      artistPortraitCache.set(lower, found.artwork);
-      return found.artwork;
+    if (matchedArtistObj?.artwork) {
+      artistPortraitCache.set(lower, matchedArtistObj.artwork);
+      return matchedArtistObj.artwork;
     }
     return artistPortraitCache.get(lower) || '';
-  }, [artists, primaryArtistName]);
+  }, [matchedArtistObj, primaryArtistName]);
 
   useEffect(() => {
     if (!primaryArtistName || matchedArtistPortrait) {
@@ -624,7 +631,11 @@ export const FullPlayerModal: React.FC<FullPlayerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onViewArtist(primaryArtistName || currentTrack.artist);
+                        onViewArtist(
+                          primaryArtistName || currentTrack.artist,
+                          artistAvatarSrc || undefined,
+                          matchedArtistObj?.id
+                        );
                         onClose();
                       }}
                       className="group mt-1.5 inline-flex max-w-full items-center gap-2 text-left rounded-full pr-2 py-0.5 hover:bg-white/[0.08] transition-colors"
@@ -831,7 +842,11 @@ export const FullPlayerModal: React.FC<FullPlayerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onViewArtist(primaryArtistName || currentTrack.artist);
+                          onViewArtist(
+                            primaryArtistName || currentTrack.artist,
+                            artistAvatarSrc || undefined,
+                            matchedArtistObj?.id
+                          );
                           onClose();
                         }}
                         className="mt-1 inline-flex max-w-full items-center gap-1.5 text-left"

@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown, ChevronUp, Play, Shuffle } from 'lucide-react';
 import { useI18n, type AppLanguage } from '../i18n/useTranslation';
 import { useTrackAccentColor } from '../hooks/useTrackAccentColor';
 import { buildAlbumSurfacePalette } from '../utils/colorTheme';
+import { fetchAlbumDetailClient } from '../utils/clientCatalog';
 import { getCachedAlbum, setCachedAlbum } from '../utils/mediaCache';
 import type { AlbumDetail, AlbumSummary, TrackItem } from '../types/music';
 import { ArtworkImage } from './ArtworkImage';
@@ -181,22 +182,38 @@ const AlbumDetailViewComponent: React.FC<AlbumDetailViewProps> = ({
       try {
         const hintTitle = summary?.title ? `&title=${encodeURIComponent(summary.title)}` : '';
         const hintArtist = summary?.artist ? `&artist=${encodeURIComponent(summary.artist)}` : '';
-        const res = await fetch(`/api/album?id=${encodeURIComponent(albumId)}${hintTitle}${hintArtist}`);
-        if (!res.ok) throw new Error('Album not found');
-        const data: AlbumDetail = await res.json();
+        let data: AlbumDetail | null = null;
+        try {
+          const res = await fetch(`/api/album?id=${encodeURIComponent(albumId)}${hintTitle}${hintArtist}`);
+          if (res.ok) {
+            data = (await res.json()) as AlbumDetail;
+          }
+        } catch {
+          data = null;
+        }
+
+        if (!data || !Array.isArray(data.tracks) || data.tracks.length === 0) {
+          data = await fetchAlbumDetailClient(albumId, summary?.title, summary?.artist);
+        }
+
+        if (!data) throw new Error('Album not found');
+
         if (!cancelled) {
           const fallbackMeta = initialAlbumRef.current;
+          const safeTracks = Array.isArray(data.tracks) ? data.tracks : [];
           const catLabel = getCategoryLabel(data.category || fallbackMeta?.category, lang);
           const enrichedDetail: AlbumDetail = {
             ...data,
+            tracks: safeTracks,
+            artwork: data.artwork || fallbackMeta?.artwork || safeTracks[0]?.artwork || '',
             category: data.category || fallbackMeta?.category,
             description:
               data.description ||
               fallbackMeta?.description ||
               (lang === 'en'
-                ? `${catLabel} by ${data.artist} (${data.year || 'Latest'}) · ${data.tracks.length} tracks in high-fidelity audio.`
+                ? `${catLabel} by ${data.artist} (${data.year || 'Latest'}) · ${safeTracks.length} tracks in high-fidelity audio.`
                 : `ผลงาน${catLabel}จาก ${data.artist} (${data.year || 'ล่าสุด'}) จำนวน ${
-                    data.tracks.length
+                    safeTracks.length
                   } แทร็ก พร้อมคุณภาพเสียงคมชัดในแบบฉบับของศิลปิน`),
           };
           if (enrichedDetail.tracks.length > 0) {
@@ -204,7 +221,8 @@ const AlbumDetailViewComponent: React.FC<AlbumDetailViewProps> = ({
           }
           setAlbum(enrichedDetail);
         }
-      } catch {
+      } catch (err) {
+        console.warn('[AlbumDetail] Failed to load album:', albumId, err);
         if (!cancelled) setAlbum(null);
       } finally {
         if (!cancelled) setLoading(false);

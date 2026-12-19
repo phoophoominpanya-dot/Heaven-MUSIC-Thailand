@@ -1,7 +1,7 @@
 {
-  "version": "2.6.0",
+  "version": "2.6.4",
   "minSupported": "1.0.0",
-  "build": 260,
-  "releaseDate": "2026-12-18",
-  "notes": "Frameless Windows wrapper, PWA manifest update, smoother album scroll & instant playback"
+  "build": 261,
+  "releaseDate": "2026-12-19",
+  "notes": "Client-side album tracklists, Wikipedia artist bios, iTunes search/MV previews, Stations Made For You, and Electron/Android stability fixes"
 }

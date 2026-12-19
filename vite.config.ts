@@ -9,7 +9,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 const rootDir = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(() => {
-  const rawBase = process.env.VITE_BASE_PATH || '/';
+  const rawBase = process.env.VITE_BASE_PATH || './';
   const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
   return {

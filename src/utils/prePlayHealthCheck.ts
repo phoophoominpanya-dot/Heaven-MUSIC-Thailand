@@ -5,6 +5,13 @@ import type {
   TrackItem,
 } from '../types/music';
 import { buildAudioProxyUrl, OFFLINE_CACHE_NAME } from '../hooks/useLibrary';
+import {
+  cleanAudioSearchTitle,
+  scoreOfficialChannelPriority,
+  shouldHardRejectCandidate,
+  STREAM_FETCH_TIMEOUT_MS,
+  STREAM_ROUND_FALLBACK_MS,
+} from './audioFilter';
 
 export interface CloudHealthContext {
   isConfigured: boolean;
@@ -26,11 +33,7 @@ let cachedServerHealth: { ok: boolean; latencyMs: number; detail: string; ts: nu
 const cachedLyricsProbe = new Map<string, { ok: boolean; latencyMs: number; detail: string; ts: number }>();
 
 function stripNoiseQuery(text: string): string {
-  return text
-    .replace(/\([^)]*(feat\.|ft\.|official|video|audio|lyrics?|remaster|live|slowed|reverb)[^)]*\)/gi, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return cleanAudioSearchTitle(text);
 }
 
 export function describeDeviceEnvironment(): string {
@@ -229,7 +232,7 @@ export async function runPrePlayHealthCheck(input: PrePlayCheckInput): Promise<P
     try {
       const sRes = await fetch(
         `/api/stream?id=${encodeURIComponent(input.track.id)}&q=${encodeURIComponent(input.track.fallbackQuery)}`,
-        { signal: AbortSignal.timeout(7000) }
+        { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
       );
       const latencyMs = Math.round(performance.now() - t2);
       if (sRes.ok) {
@@ -290,55 +293,81 @@ export async function attemptTrackAutoRecovery(
 
   const cleanTitle = stripNoiseQuery(failedTrack.title);
   const primaryArtist = (failedTrack.artist || '').split(/,|feat\.|ft\.|&/i)[0].trim();
-  const cleanQuery = `${primaryArtist} ${cleanTitle}`.trim() || failedTrack.fallbackQuery;
+  const cleanQuery = `${cleanTitle} ${primaryArtist}`.trim() || failedTrack.fallbackQuery;
 
-  // Step 1: Re-try stream resolution using cleaned query via 'resolve:' fallback ID
-  const cleanedResolveId = `resolve:${encodeURIComponent(primaryArtist)}|${encodeURIComponent(cleanTitle)}|${Math.round(
-    failedTrack.duration || 0
-  )}`;
-  try {
-    const retryRes = await fetch(
-      `/api/stream?id=${encodeURIComponent(cleanedResolveId)}&q=${encodeURIComponent(cleanQuery)}`,
-      { signal: AbortSignal.timeout(6500) }
-    );
-    if (retryRes.ok) {
-      const retryJson = (await retryRes.json()) as {
-        embedOnly?: boolean;
-        videoId?: string;
-        fallbackVideoIds?: string[];
-      };
-      const recoveredTrack: TrackItem = {
-        ...failedTrack,
-        id: cleanedResolveId !== failedTrack.id ? cleanedResolveId : failedTrack.id,
-        source: 'resolve',
-        fallbackQuery: cleanQuery,
-        videoId: retryJson.videoId || failedTrack.videoId,
-      };
-      if (retryJson.embedOnly && retryJson.videoId) {
-        return {
-          recoveredTrack,
-          srcUrl: '',
-          embedVideoId: retryJson.videoId,
-          fallbackVideoIds: retryJson.fallbackVideoIds || [],
-          note: `Switched to embed player for "${cleanTitle}"`,
-        };
-      }
-      return {
-        recoveredTrack,
-        srcUrl: buildAudioProxyUrl(recoveredTrack),
-        note: `Re-routed audio source cleanly for "${cleanTitle}"`,
-      };
-    }
-  } catch {
-    // continue to search recovery
+  // Step 1: Round 1 (`${cleanTitle} ${artist}`) with 5s timeout + Round 2 (`${cleanTitle}` alone if failed or >4s)
+  const retryAttempts = [
+    {
+      label: cleanQuery,
+      id: `resolve:${encodeURIComponent(primaryArtist)}|${encodeURIComponent(cleanTitle)}|${Math.round(
+        failedTrack.duration || 0
+      )}`,
+    },
+  ];
+  if (cleanTitle && cleanTitle.toLowerCase() !== cleanQuery.toLowerCase()) {
+    retryAttempts.push({
+      label: cleanTitle,
+      id: `resolve:${encodeURIComponent(primaryArtist)}|${encodeURIComponent(cleanTitle)}|${Math.round(
+        failedTrack.duration || 0
+      )}`,
+    });
   }
 
-  // Step 2: Search alternate studio candidates matching artist + title
-  try {
-    const searchRes = await fetch(`/api/search?q=${encodeURIComponent(cleanQuery)}&type=tracks`, {
-      signal: AbortSignal.timeout(6500),
-    });
-    if (searchRes.ok) {
+  for (let i = 0; i < retryAttempts.length; i++) {
+    const attempt = retryAttempts[i];
+    const t0 = Date.now();
+    try {
+      const retryRes = await fetch(
+        `/api/stream?id=${encodeURIComponent(attempt.id)}&q=${encodeURIComponent(attempt.label)}`,
+        { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
+      );
+      if (retryRes.ok) {
+        const retryJson = (await retryRes.json()) as {
+          embedOnly?: boolean;
+          videoId?: string;
+          fallbackVideoIds?: string[];
+        };
+        const recoveredTrack: TrackItem = {
+          ...failedTrack,
+          id: attempt.id !== failedTrack.id ? attempt.id : failedTrack.id,
+          source: 'resolve',
+          fallbackQuery: attempt.label,
+          videoId: retryJson.videoId || failedTrack.videoId,
+        };
+        if (retryJson.embedOnly && retryJson.videoId) {
+          return {
+            recoveredTrack,
+            srcUrl: '',
+            embedVideoId: retryJson.videoId,
+            fallbackVideoIds: retryJson.fallbackVideoIds || [],
+            note: `Switched to embed player for "${cleanTitle}"`,
+          };
+        }
+        return {
+          recoveredTrack,
+          srcUrl: buildAudioProxyUrl(recoveredTrack),
+          note: `Re-routed audio source cleanly for "${cleanTitle}"`,
+        };
+      }
+    } catch {
+      // continue to Round 2 if timed out or failed
+    }
+    if (i === 0 && Date.now() - t0 > STREAM_ROUND_FALLBACK_MS) {
+      // proceed immediately to Round 2
+    }
+  }
+
+  // Step 2: Search alternate original candidates matching artist + title (strictly reject covers/remixes)
+  const searchQueries = cleanTitle && cleanTitle.toLowerCase() !== cleanQuery.toLowerCase()
+    ? [cleanQuery, cleanTitle]
+    : [cleanQuery];
+
+  for (const sq of searchQueries) {
+    try {
+      const searchRes = await fetch(`/api/search?q=${encodeURIComponent(sq)}&type=tracks`, {
+        signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS),
+      });
+      if (!searchRes.ok) continue;
       const data = (await searchRes.json()) as { tracks?: TrackItem[] };
       const pool = Array.isArray(data.tracks) ? data.tracks : [];
       const normT = cleanTitle.toLowerCase();
@@ -346,10 +375,11 @@ export async function attemptTrackAutoRecovery(
 
       const ranked = pool
         .filter((c) => c && c.id && c.id !== failedTrack.id)
-        .filter((c) => !/karaoke|8d audio|nightcore|slowed|reverb/i.test(c.title))
+        .filter((c) => !shouldHardRejectCandidate(c.title, failedTrack.title, c.artist))
         .sort((a, b) => {
           const score = (item: TrackItem) => {
-            let s = item.source === 'saavn' ? 20 : 10;
+            let s = item.source === 'saavn' ? 20 : item.source === 'piped' ? 25 : 10;
+            s += scoreOfficialChannelPriority(item.artist, primaryArtist);
             const it = item.title.toLowerCase();
             const ia = item.artist.toLowerCase();
             if (normT && (it.includes(normT) || normT.includes(it))) s += 40;
@@ -366,7 +396,7 @@ export async function attemptTrackAutoRecovery(
         try {
           const testRes = await fetch(
             `/api/stream?id=${encodeURIComponent(candidate.id)}&q=${encodeURIComponent(candidate.fallbackQuery)}`,
-            { signal: AbortSignal.timeout(6000) }
+            { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
           );
           if (testRes.ok) {
             const testJson = (await testRes.json()) as {
@@ -398,15 +428,16 @@ export async function attemptTrackAutoRecovery(
           // try next candidate
         }
       }
+    } catch {
+      // try next search query
     }
-  } catch {
-    // ignore search error
   }
 
-  // Step 3: Check fallbackPool for matching artist/title track
+  // Step 3: Check fallbackPool for matching artist/title track (strictly reject covers/remixes)
   const matchInPool = fallbackPool.find(
     (c) =>
       c.id !== failedTrack.id &&
+      !shouldHardRejectCandidate(c.title, failedTrack.title, c.artist) &&
       c.title.toLowerCase().includes(cleanTitle.toLowerCase()) &&
       c.artist.toLowerCase().includes(primaryArtist.toLowerCase())
   );
@@ -414,7 +445,7 @@ export async function attemptTrackAutoRecovery(
     try {
       const testRes = await fetch(
         `/api/stream?id=${encodeURIComponent(matchInPool.id)}&q=${encodeURIComponent(matchInPool.fallbackQuery)}`,
-        { signal: AbortSignal.timeout(5500) }
+        { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
       );
       if (testRes.ok) {
         const matchJson = (await testRes.json()) as {

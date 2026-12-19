@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Disc3, History, Search, X } from 'lucide-react';
 import { useI18n } from '../../i18n/useTranslation';
+import { searchCatalogClient } from '../../utils/clientCatalog';
 import type {
   AlbumSummary,
   ArtistSummary,
@@ -28,7 +29,7 @@ interface BrowseViewProps {
   onAddToQueue: (track: TrackItem) => void;
   onToggleFavorite: (track: TrackItem) => void;
   onToggleOffline: (track: TrackItem) => void;
-  onArtistClick: (artist: string, preferredArtwork?: string) => void;
+  onArtistClick: (artist: string, preferredArtwork?: string, artistId?: string) => void;
   onOpenTrackMenu?: (track: TrackItem, anchor?: { x: number; y: number }) => void;
 }
 
@@ -145,13 +146,37 @@ const BrowseViewComponent: React.FC<BrowseViewProps> = ({
     setIsSearching(true);
     setHasSearched(true);
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(clean)}&type=${type}`);
-      if (!res.ok) throw new Error('Search failed');
-      const data = await res.json();
+      let nextArtists: ArtistSummary[] = [];
+      let nextAlbums: AlbumSummary[] = [];
+      let nextTracks: TrackItem[] = [];
+
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(clean)}&type=${type}`);
+        if (res.ok) {
+          const data = await res.json();
+          nextArtists = Array.isArray(data.artists) ? data.artists : [];
+          nextAlbums = Array.isArray(data.albums) ? data.albums : [];
+          nextTracks = Array.isArray(data.tracks)
+            ? data.tracks
+            : Array.isArray(data.items)
+            ? data.items
+            : [];
+        }
+      } catch {
+        // fall through to client iTunes search
+      }
+
+      if (nextArtists.length === 0 && nextAlbums.length === 0 && nextTracks.length === 0) {
+        const clientRes = await searchCatalogClient(clean, type);
+        nextArtists = clientRes.artists;
+        nextAlbums = clientRes.albums;
+        nextTracks = clientRes.tracks;
+      }
+
       if (token !== activeSearchTokenRef.current) return;
-      setArtists(Array.isArray(data.artists) ? data.artists : []);
-      setAlbums(Array.isArray(data.albums) ? data.albums : []);
-      setTracks(Array.isArray(data.tracks) ? data.tracks : Array.isArray(data.items) ? data.items : []);
+      setArtists(nextArtists);
+      setAlbums(nextAlbums);
+      setTracks(nextTracks);
       if (!commitHistoryImmediately && clean.length >= 2) {
         saveToHistory(clean);
       }
@@ -231,7 +256,7 @@ const BrowseViewComponent: React.FC<BrowseViewProps> = ({
             const val = e.target.value;
             setQuery(val);
             if (debounceRef.current) window.clearTimeout(debounceRef.current);
-            debounceRef.current = window.setTimeout(() => runSearch(val, filterType, false), 420);
+            debounceRef.current = window.setTimeout(() => runSearch(val, filterType, false), 300);
           }}
           placeholder={t('searchPlaceholder')}
           className="h-11 min-w-0 flex-1 bg-transparent text-[15px] text-zinc-900 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-white/40 focus:outline-none"
@@ -385,7 +410,7 @@ const BrowseViewComponent: React.FC<BrowseViewProps> = ({
                   <button
                     key={art.id || art.name}
                     type="button"
-                    onClick={() => onArtistClick(art.name, art.artwork)}
+                    onClick={() => onArtistClick(art.name, art.artwork, art.id)}
                     className="group flex items-center gap-3 rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-2.5 text-left hover:border-zinc-300 dark:hover:border-white/25 transition-colors shadow-sm dark:shadow-none"
                   >
                     <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full bg-zinc-200 dark:bg-[#1c1c24] border border-zinc-200 dark:border-white/10">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiUrl, getApiBaseUrl, isStaticPackagedOrigin, resolveArtworkSrc } from '../utils/apiBase';
 import {
   clearSearchHistoryInCloud,
+  completeGoogleRedirectResult,
   deleteFavoriteFromCloud,
   deleteLibraryTrackFromCloud,
   deletePlaylistFromCloud,
@@ -482,6 +483,10 @@ export function useLibrary() {
       if (unsubLiveLibrary) unsubLiveLibrary();
     };
   }, [hydrateFromCloud, authListenerNonce]);
+
+  useEffect(() => {
+    void completeGoogleRedirectResult().catch(() => {});
+  }, []);
 
   const signInGoogle = useCallback(async () => {
     setCloudLoading(true);

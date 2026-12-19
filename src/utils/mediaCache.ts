@@ -21,6 +21,105 @@ const scrollTopCache = new Map<string, number>();
 const seenRevealKeys = new Set<string>();
 const loadedImageCache = new Set<string>();
 
+const ARTIST_PROFILE_STORAGE_KEY = 'heaven_artist_profiles_cache_v1';
+const ARTWORK_URL_STORAGE_KEY = 'heaven_artwork_url_cache_v1';
+const ARTIST_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_PERSISTED_ARTISTS = 24;
+const MAX_PERSISTED_ARTWORKS = 300;
+
+interface PersistedArtistEntry {
+  profile: ArtistProfile;
+  savedAt: number;
+}
+
+let persistedArtistsLoaded = false;
+let persistedArtistsMap: Record<string, PersistedArtistEntry> = {};
+let persistedArtworksLoaded = false;
+let persistedArtworksMap: Record<string, string> = {};
+
+function ensurePersistedArtistsLoaded(): void {
+  if (persistedArtistsLoaded || typeof window === 'undefined') return;
+  persistedArtistsLoaded = true;
+  try {
+    const raw = window.localStorage?.getItem(ARTIST_PROFILE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, PersistedArtistEntry>;
+    if (parsed && typeof parsed === 'object') {
+      const now = Date.now();
+      for (const [k, entry] of Object.entries(parsed)) {
+        if (entry?.profile && typeof entry.savedAt === 'number' && now - entry.savedAt < ARTIST_CACHE_TTL_MS) {
+          persistedArtistsMap[k] = entry;
+          artistProfileCache.set(k, entry.profile);
+        }
+      }
+    }
+  } catch {
+    persistedArtistsMap = {};
+  }
+}
+
+function flushPersistedArtists(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Object.entries(persistedArtistsMap).sort((a, b) => b[1].savedAt - a[1].savedAt);
+    const trimmed = Object.fromEntries(entries.slice(0, MAX_PERSISTED_ARTISTS));
+    persistedArtistsMap = trimmed;
+    window.localStorage?.setItem(ARTIST_PROFILE_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function ensurePersistedArtworksLoaded(): void {
+  if (persistedArtworksLoaded || typeof window === 'undefined') return;
+  persistedArtworksLoaded = true;
+  try {
+    const raw = window.localStorage?.getItem(ARTWORK_URL_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (parsed && typeof parsed === 'object') {
+      persistedArtworksMap = parsed;
+    }
+  } catch {
+    persistedArtworksMap = {};
+  }
+}
+
+let artworkFlushTimer: number | null = null;
+function scheduleFlushPersistedArtworks(): void {
+  if (typeof window === 'undefined' || artworkFlushTimer !== null) return;
+  artworkFlushTimer = window.setTimeout(() => {
+    artworkFlushTimer = null;
+    try {
+      const keys = Object.keys(persistedArtworksMap);
+      if (keys.length > MAX_PERSISTED_ARTWORKS) {
+        const keep = keys.slice(keys.length - MAX_PERSISTED_ARTWORKS);
+        const next: Record<string, string> = {};
+        for (const k of keep) next[k] = persistedArtworksMap[k];
+        persistedArtworksMap = next;
+      }
+      window.localStorage?.setItem(ARTWORK_URL_STORAGE_KEY, JSON.stringify(persistedArtworksMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, 600);
+}
+
+export function getCachedArtworkUrl(key: string): string | undefined {
+  if (!key) return undefined;
+  ensurePersistedArtworksLoaded();
+  return persistedArtworksMap[key.trim().toLowerCase()];
+}
+
+export function setCachedArtworkUrl(key: string, url: string): void {
+  if (!key || !url || !/^https:\/\//i.test(url)) return;
+  ensurePersistedArtworksLoaded();
+  const normKey = key.trim().toLowerCase();
+  if (persistedArtworksMap[normKey] === url) return;
+  persistedArtworksMap[normKey] = url;
+  scheduleFlushPersistedArtworks();
+}
+
 function albumCacheKey(albumId: string, lang: AppLanguage): string {
   return `${albumId.trim()}::${lang}`;
 }
@@ -80,6 +179,7 @@ export function warmAlbumSummaryCache(summary: AlbumSummary | null | undefined, 
 
 export function getCachedArtistProfile(name: string, lang: AppLanguage): ArtistProfile | null {
   if (!name?.trim()) return null;
+  ensurePersistedArtistsLoaded();
   const key = artistCacheKey(name, lang);
   const hit = artistProfileCache.get(key);
   if (hit) {
@@ -97,12 +197,19 @@ export function getCachedArtistProfile(name: string, lang: AppLanguage): ArtistP
 
 export function setCachedArtistProfile(name: string, lang: AppLanguage, profile: ArtistProfile): void {
   if (!name?.trim() || !profile) return;
+  ensurePersistedArtistsLoaded();
   const pinned = getPinnedArtistPortrait(name);
   const normalizedProfile =
     pinned && (profile.artwork !== pinned || profile.heroBackdrop !== pinned)
       ? { ...profile, artwork: pinned, heroBackdrop: pinned, heroIsWide: false }
       : profile;
-  touchLru(artistProfileCache, artistCacheKey(name, lang), normalizedProfile, MAX_ARTIST_CACHE);
+  const key = artistCacheKey(name, lang);
+  touchLru(artistProfileCache, key, normalizedProfile, MAX_ARTIST_CACHE);
+  persistedArtistsMap[key] = { profile: normalizedProfile, savedAt: Date.now() };
+  flushPersistedArtists();
+  if (normalizedProfile.artwork) {
+    setCachedArtworkUrl(`artist:${name}`, normalizedProfile.artwork);
+  }
   const collections = [
     normalizedProfile.albums,
     normalizedProfile.singlesAndEps,

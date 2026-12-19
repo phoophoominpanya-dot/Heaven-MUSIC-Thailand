@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release Tag (e.g. v2.6.0)'
+        description: 'Release Tag (e.g. v2.6.4)'
         required: false
-        default: 'v2.6.0'
+        default: 'v2.6.4'
 
 permissions:
   contents: write
@@ -28,7 +28,7 @@ jobs:
           node-version: 22
 
       - name: Install Dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck
         run: npm run lint
@@ -60,7 +60,7 @@ jobs:
           node-version: 22
 
       - name: Install Dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Download Web Build Artifact
         uses: actions/download-artifact@v4
@@ -124,7 +124,7 @@ jobs:
 
       - name: Install Dependencies & Capacitor Android
         run: |
-          npm ci --no-audit --no-fund
+          npm install --no-audit --no-fund
           npm install --no-save --no-audit --no-fund @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
 
       - name: Download Web Build Artifact
@@ -148,6 +148,16 @@ jobs:
             if [[ "$VITE_API_BASE_URL" == http://* ]]; then
               grep -q 'usesCleartextTraffic' "$MANIFEST" || sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$MANIFEST"
             fi
+            node -e "
+              const fs = require('fs');
+              const p = '$MANIFEST';
+              let xml = fs.readFileSync(p, 'utf8');
+              if (!xml.includes('android:scheme=\"heavenmusic\"')) {
+                const filter = '            <intent-filter>\n                <action android:name=\"android.intent.action.VIEW\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <category android:name=\"android.intent.category.BROWSABLE\" />\n                <data android:scheme=\"heavenmusic\" />\n            </intent-filter>\n';
+                xml = xml.replace(/<\/activity>/, filter + '        </activity>');
+                fs.writeFileSync(p, xml, 'utf8');
+              }
+            "
           fi
           cd android
           chmod +x gradlew
@@ -193,7 +203,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
           else
-            echo "tag=v2.6.0" >> $GITHUB_OUTPUT
+            echo "tag=v2.6.4" >> $GITHUB_OUTPUT
           fi
 
       - name: Create or Update GitHub Release

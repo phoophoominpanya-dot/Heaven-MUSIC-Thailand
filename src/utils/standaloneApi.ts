@@ -1,9 +1,28 @@
-import type { AlbumSummary, ArtistSummary, LyricLine, LyricsResponse, TrackItem } from '../types/music';
+import type { AlbumSummary, ArtistSummary, LyricsResponse, TrackItem } from '../types/music';
 import { getApiBaseUrl } from './apiBase';
+import { fetchArtistProfileClient } from './clientArtist';
+import {
+  fetchAlbumDetailClient,
+  fetchHomeCatalogClient,
+  fetchMusicVideoClient,
+  searchCatalogClient,
+} from './clientCatalog';
+import { fetchClientWordLyrics } from './clientLyrics';
+import {
+  cleanAudioSearchTitle,
+  scoreOfficialChannelPriority,
+  shouldHardRejectCandidate,
+  STREAM_FETCH_TIMEOUT_MS,
+  STREAM_ROUND_FALLBACK_MS,
+  stripTopicSuffix,
+} from './audioFilter';
 
 const SAAVN_API = 'https://jiosaavn-api-privatecvc2.vercel.app';
 const AUDIUS_API = 'https://discoveryprovider.audius.co';
-const LRCLIB_API = 'https://lrclib.net';
+const PIPED_API_POOL = [
+  'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party',
+];
 
 const streamUrlCache = new Map<string, { url: string; mimeType: string; expiresAt: number }>();
 
@@ -83,7 +102,7 @@ async function searchSaavnTracks(query: string, limit = 18, fetcher: typeof fetc
   try {
     const res = await fetcher(
       `${SAAVN_API}/search/songs?query=${encodeURIComponent(query)}&limit=${limit}`,
-      { signal: AbortSignal.timeout(7000) }
+      { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
     );
     if (!res.ok) return [];
     const json = (await res.json()) as { data?: { results?: Array<Record<string, unknown>> } };
@@ -128,7 +147,7 @@ async function searchAudiusTracks(query: string, limit = 10, fetcher: typeof fet
   try {
     const res = await fetcher(
       `${AUDIUS_API}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}&app_name=HeavenMusic`,
-      { signal: AbortSignal.timeout(6000) }
+      { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
     );
     if (!res.ok) return [];
     const json = (await res.json()) as { data?: Array<Record<string, unknown>> };
@@ -166,6 +185,121 @@ async function searchAudiusTracks(query: string, limit = 10, fetcher: typeof fet
   }
 }
 
+interface PipedMusicSongHit {
+  videoId: string;
+  title: string;
+  rawUploader: string;
+  artist: string;
+  duration: number;
+}
+
+async function searchPipedMusicSongs(
+  query: string,
+  originalTitle: string,
+  targetArtist: string,
+  limit = 8,
+  fetcher: typeof fetch = fetch
+): Promise<PipedMusicSongHit[]> {
+  for (const base of PIPED_API_POOL) {
+    try {
+      const res = await fetcher(
+        `${base}/search?q=${encodeURIComponent(query)}&filter=music_songs`,
+        { signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        items?: Array<{ url?: string; title?: string; uploaderName?: string; duration?: number }>;
+      };
+      const items = json?.items || [];
+      if (!items.length) continue;
+
+      const parsed: PipedMusicSongHit[] = [];
+      for (const item of items) {
+        const match = item.url?.match(/v=([a-zA-Z0-9_-]{11})/);
+        if (!match?.[1]) continue;
+        const title = (item.title || '').trim();
+        const rawUploader = (item.uploaderName || '').trim();
+        const dur = Number(item.duration) || 0;
+        if (!title || (dur > 0 && (dur < 40 || dur > 720))) continue;
+        if (shouldHardRejectCandidate(title, originalTitle, rawUploader)) continue;
+        parsed.push({
+          videoId: match[1],
+          title,
+          rawUploader,
+          artist: stripTopicSuffix(rawUploader) || 'Artist',
+          duration: dur,
+        });
+      }
+
+      if (parsed.length > 0) {
+        const normTitle = cleanAudioSearchTitle(originalTitle).toLowerCase();
+        const normArtist = targetArtist.toLowerCase().trim();
+        const titleMatched = parsed.filter((x) => {
+          if (!normTitle) return true;
+          const nt = cleanAudioSearchTitle(x.title).toLowerCase();
+          return nt === normTitle || (normTitle.length >= 3 && (nt.includes(normTitle) || normTitle.includes(nt)));
+        });
+        const ranked = titleMatched
+          .map((x) => {
+            let s = scoreOfficialChannelPriority(x.rawUploader, targetArtist);
+            const nt = cleanAudioSearchTitle(x.title).toLowerCase();
+            if (normTitle && nt === normTitle) s += 160;
+            else if (normTitle && (nt.includes(normTitle) || normTitle.includes(nt))) s += 80;
+            if (
+              normArtist &&
+              (x.artist.toLowerCase().includes(normArtist) ||
+                normArtist.includes(x.artist.toLowerCase()) ||
+                x.title.toLowerCase().includes(normArtist))
+            ) {
+              s += 120;
+            }
+            return { x, s };
+          })
+          .sort((a, b) => b.s - a.s)
+          .map((e) => e.x);
+        if (ranked.length > 0) return ranked.slice(0, limit);
+      }
+    } catch {
+      // try next Piped instance
+    }
+  }
+  return [];
+}
+
+function pickBestDirectMatch(candidates: TrackItem[], originalTitle: string, targetArtist: string): TrackItem | null {
+  const normOrig = cleanAudioSearchTitle(originalTitle).toLowerCase();
+  const normArt = targetArtist.toLowerCase().trim();
+  const artTokens = normArt.split(/\s+/).filter((w) => w.length >= 2);
+  const scored = candidates
+    .filter((t) => Boolean(t.streamUrl) && !shouldHardRejectCandidate(t.title, originalTitle, t.artist))
+    .map((t) => {
+      const ia = t.artist.toLowerCase();
+      const it = t.title.toLowerCase();
+      const nt = cleanAudioSearchTitle(t.title).toLowerCase();
+      let artistMatched = !normArt;
+      if (normArt) {
+        artistMatched =
+          ia.includes(normArt) ||
+          normArt.includes(ia) ||
+          it.includes(normArt) ||
+          scoreOfficialChannelPriority(t.artist, targetArtist) >= 70 ||
+          (artTokens.length > 0 && artTokens.filter((tk) => ia.includes(tk) || it.includes(tk)).length / artTokens.length >= 0.7);
+      }
+      // Strictly reject tracks by a completely different artist
+      if (!artistMatched) return { t, s: -1000 };
+
+      let s = t.source === 'saavn' ? 40 : 15;
+      s += scoreOfficialChannelPriority(t.artist, targetArtist);
+      if (normOrig && nt === normOrig) s += 90;
+      else if (normOrig && (nt.includes(normOrig) || normOrig.includes(nt))) s += 50;
+      if (normArt && ia.includes(normArt)) s += 70;
+      return { t, s };
+    })
+    .filter((x) => x.s >= (normArt ? 95 : 30))
+    .sort((a, b) => b.s - a.s);
+  return scored[0]?.t || null;
+}
+
 export async function resolveStandaloneDirectAudioUrl(
   track: TrackItem,
   fetcher: typeof fetch = fetch
@@ -187,7 +321,7 @@ export async function resolveStandaloneDirectAudioUrl(
     const saavnId = track.id.slice('saavn:'.length);
     try {
       const res = await fetcher(`${SAAVN_API}/songs?id=${encodeURIComponent(saavnId)}`, {
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS),
       });
       if (res.ok) {
         const json = (await res.json()) as { data?: Array<Record<string, unknown>> };
@@ -207,59 +341,49 @@ export async function resolveStandaloneDirectAudioUrl(
     }
   }
 
-  const query = (track.fallbackQuery || `${track.artist} ${track.title}`).trim();
-  if (!query) return null;
+  const rawTitle = (track.title || track.fallbackQuery || '').trim();
+  const cleanTitle = cleanAudioSearchTitle(rawTitle);
+  const artist = (track.artist || '').trim();
+  const round1Query = [cleanTitle || rawTitle, artist].filter(Boolean).join(' ').trim();
+  if (!round1Query) return null;
 
-  const saavnHits = await searchSaavnTracks(query, 5, fetcher);
-  const firstSaavn = saavnHits.find((t) => Boolean(t.streamUrl));
-  if (firstSaavn?.streamUrl) {
+  // Round 1: `${cleanTitle} ${artist}` (strict filter, 4s threshold / 5s fetch timeout)
+  const r1Start = Date.now();
+  const [saavnHits, audiusHits] = await Promise.all([
+    searchSaavnTracks(round1Query, 6, fetcher),
+    searchAudiusTracks(round1Query, 4, fetcher),
+  ]);
+  const r1Best = pickBestDirectMatch([...saavnHits, ...audiusHits], rawTitle, artist);
+  if (r1Best?.streamUrl) {
+    const mimeType = r1Best.source === 'audius' ? 'audio/mpeg' : 'audio/mp4';
     streamUrlCache.set(track.id, {
-      url: firstSaavn.streamUrl,
-      mimeType: 'audio/mp4',
+      url: r1Best.streamUrl,
+      mimeType,
       expiresAt: Date.now() + 20 * 60 * 1000,
     });
-    return { url: firstSaavn.streamUrl, mimeType: 'audio/mp4' };
+    return { url: r1Best.streamUrl, mimeType };
   }
 
-  const audiusHits = await searchAudiusTracks(query, 3, fetcher);
-  const firstAudius = audiusHits.find((t) => Boolean(t.streamUrl));
-  if (firstAudius?.streamUrl) {
-    streamUrlCache.set(track.id, {
-      url: firstAudius.streamUrl,
-      mimeType: 'audio/mpeg',
-      expiresAt: Date.now() + 20 * 60 * 1000,
-    });
-    return { url: firstAudius.streamUrl, mimeType: 'audio/mpeg' };
+  // Round 2: if not found or Round 1 exceeded 4s, retry with `${cleanTitle}` alone
+  const r1Elapsed = Date.now() - r1Start;
+  if (cleanTitle && (cleanTitle.toLowerCase() !== round1Query.toLowerCase() || r1Elapsed > STREAM_ROUND_FALLBACK_MS)) {
+    const [saavnR2, audiusR2] = await Promise.all([
+      searchSaavnTracks(cleanTitle, 6, fetcher),
+      searchAudiusTracks(cleanTitle, 4, fetcher),
+    ]);
+    const r2Best = pickBestDirectMatch([...saavnR2, ...audiusR2], rawTitle, artist);
+    if (r2Best?.streamUrl) {
+      const mimeType = r2Best.source === 'audius' ? 'audio/mpeg' : 'audio/mp4';
+      streamUrlCache.set(track.id, {
+        url: r2Best.streamUrl,
+        mimeType,
+        expiresAt: Date.now() + 20 * 60 * 1000,
+      });
+      return { url: r2Best.streamUrl, mimeType };
+    }
   }
 
   return null;
-}
-
-function parseLrcToLines(lrc: string): LyricLine[] {
-  const rawLines = lrc.split(/\r?\n/);
-  const parsed: Array<{ start: number; text: string }> = [];
-  const regex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)/;
-
-  for (const line of rawLines) {
-    const m = line.match(regex);
-    if (!m) continue;
-    const min = Number(m[1]);
-    const sec = Number(m[2]);
-    const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
-    const start = min * 60 + sec + Number(msStr) / 1000;
-    const text = (m[4] || '').trim();
-    if (text) parsed.push({ start, text });
-  }
-
-  return parsed.map((entry, idx) => {
-    const end = idx + 1 < parsed.length ? Math.max(entry.start + 0.5, parsed[idx + 1].start) : entry.start + 4;
-    return {
-      start: entry.start,
-      end,
-      text: entry.text,
-      words: [],
-    };
-  });
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -312,177 +436,145 @@ export async function handleStandaloneApiRequest(
 
   if (pathname === '/api/search') {
     const q = (params.get('q') || '').trim();
+    const type = (params.get('type') || 'all').trim();
     if (!q) return jsonResponse({ artists: [], albums: [], tracks: [] });
 
-    const [saavnTracks, saavnAlbums, audiusTracks] = await Promise.all([
-      searchSaavnTracks(q, 18, fetcher),
-      searchSaavnAlbums(q, 8, fetcher),
-      searchAudiusTracks(q, 6, fetcher),
+    const [itunesResults, saavnTracks] = await Promise.all([
+      searchCatalogClient(q, type),
+      searchSaavnTracks(q, 12, fetcher),
     ]);
 
-    const tracks = [...saavnTracks, ...audiusTracks].slice(0, 24);
-    const artists = deriveArtistsFromTracks(tracks);
-    return jsonResponse({ artists, albums: saavnAlbums, tracks });
+    const seenTrack = new Set<string>();
+    const tracks: TrackItem[] = [];
+    for (const t of [...saavnTracks, ...itunesResults.tracks]) {
+      const k = `${t.artist.toLowerCase()}::${t.title.toLowerCase()}`;
+      if (seenTrack.has(k)) continue;
+      seenTrack.add(k);
+      tracks.push(t);
+    }
+
+    const artists =
+      itunesResults.artists.length > 0 ? itunesResults.artists : deriveArtistsFromTracks(tracks);
+    return jsonResponse({
+      artists,
+      albums: itunesResults.albums,
+      tracks: tracks.slice(0, 25),
+    });
   }
 
   if (pathname === '/api/home') {
     const lang = params.get('lang') === 'en' ? 'en' : 'th';
-    const queries =
-      lang === 'en'
-        ? ['Sabrina Carpenter', 'The Weeknd', 'Taylor Swift']
-        : ['Pop Hits', 'Sabrina Carpenter', 'Billie Eilish'];
-
-    const results = await Promise.all(queries.map((q) => searchSaavnTracks(q, 8, fetcher)));
-    const merged: TrackItem[] = [];
-    const seen = new Set<string>();
-    for (const list of results) {
-      for (const t of list) {
-        if (seen.has(t.id)) continue;
-        seen.add(t.id);
-        merged.push(t);
-      }
-    }
-    const albums = await searchSaavnAlbums(lang === 'en' ? 'Top Hits' : 'Pop Hits', 10, fetcher);
-    const artists = deriveArtistsFromTracks(merged);
-    return jsonResponse({
-      tracks: merged.slice(0, 24),
-      trending: merged.slice(0, 12),
-      recent: merged.slice(12, 24),
-      artists,
-      albums,
-    });
+    const home = await fetchHomeCatalogClient(lang);
+    return jsonResponse(home);
   }
 
   if (pathname === '/api/stream') {
     const id = (params.get('id') || '').trim();
     const q = (params.get('q') || '').trim();
+    let parsedArtist = '';
+    let parsedTitle = '';
+    if (id.startsWith('resolve:')) {
+      const payload = id.slice('resolve:'.length);
+      if (payload.includes('|')) {
+        const [aPart, tPart] = payload.split('|');
+        parsedArtist = decodeURIComponent(aPart || '').trim();
+        parsedTitle = decodeURIComponent(tPart || '').trim();
+      } else {
+        parsedTitle = decodeURIComponent(payload).trim();
+      }
+    }
+    const baseTitle = parsedTitle || q;
     const track: TrackItem = {
       id,
-      title: q,
-      artist: '',
+      title: baseTitle,
+      artist: parsedArtist,
       album: '',
       duration: 0,
       artwork: '',
       source: id.startsWith('audius:') ? 'audius' : 'saavn',
-      fallbackQuery: q,
+      fallbackQuery: q || [parsedArtist, parsedTitle].filter(Boolean).join(' ').trim(),
     };
     const resolved = await resolveStandaloneDirectAudioUrl(track, fetcher);
-    if (!resolved) {
-      return jsonResponse({ error: 'Stream unavailable in standalone mode' }, 404);
+    if (resolved) {
+      return jsonResponse({
+        id,
+        mimeType: resolved.mimeType,
+        resolvedFrom: `standalone:${track.source}`,
+        streamUrl: resolved.url,
+        proxyUrl: resolved.url,
+      });
     }
-    return jsonResponse({
-      id,
-      mimeType: resolved.mimeType,
-      resolvedFrom: `standalone:${track.source}`,
-      streamUrl: resolved.url,
-      proxyUrl: resolved.url,
-    });
+
+    // Fallback: Official Piped Music Songs (`filter=music_songs`) with strict remix/cover filter
+    const cleanTitle = cleanAudioSearchTitle(baseTitle);
+    const round1Q = [cleanTitle || baseTitle, parsedArtist].filter(Boolean).join(' ').trim();
+    if (round1Q) {
+      const r1Start = Date.now();
+      let pipedHits = await searchPipedMusicSongs(round1Q, baseTitle, parsedArtist, 6, fetcher);
+      if (!pipedHits.length && cleanTitle && (cleanTitle.toLowerCase() !== round1Q.toLowerCase() || Date.now() - r1Start > STREAM_ROUND_FALLBACK_MS)) {
+        pipedHits = await searchPipedMusicSongs(cleanTitle, baseTitle, parsedArtist, 6, fetcher);
+      }
+      if (pipedHits.length > 0) {
+        return jsonResponse({
+          id,
+          embedOnly: true,
+          resolvedFrom: 'standalone:piped-music-songs',
+          videoId: pipedHits[0].videoId,
+          fallbackVideoIds: pipedHits.slice(1, 5).map((h) => h.videoId),
+          duration: pipedHits[0].duration,
+        });
+      }
+    }
+
+    return jsonResponse({ error: 'Stream unavailable in standalone mode' }, 404);
   }
 
   if (pathname === '/api/lyrics') {
     const title = (params.get('title') || '').trim();
     const artist = (params.get('artist') || '').trim();
+    const duration = Number(params.get('duration') || 0) || 0;
     if (!title) {
       return jsonResponse({ mode: 'none', source: 'none', lines: [] } satisfies LyricsResponse);
     }
-    try {
-      const q = artist ? `${title} ${artist}` : title;
-      const res = await fetcher(`${LRCLIB_API}/api/search?q=${encodeURIComponent(q)}`, {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!res.ok) {
-        return jsonResponse({ mode: 'none', source: 'lrclib', lines: [] } satisfies LyricsResponse);
-      }
-      const list = (await res.json()) as Array<{
-        syncedLyrics?: string;
-        plainLyrics?: string;
-      }>;
-      const withSynced = list.find((item) => item.syncedLyrics?.trim());
-      if (withSynced?.syncedLyrics) {
-        return jsonResponse({
-          mode: 'line',
-          source: 'lrclib',
-          lines: parseLrcToLines(withSynced.syncedLyrics),
-          plainText: withSynced.plainLyrics || undefined,
-        } satisfies LyricsResponse);
-      }
-      const withPlain = list.find((item) => item.plainLyrics?.trim());
-      if (withPlain?.plainLyrics) {
-        return jsonResponse({
-          mode: 'plain',
-          source: 'lrclib',
-          lines: [],
-          plainText: withPlain.plainLyrics,
-        } satisfies LyricsResponse);
-      }
-    } catch {
-      // ignore lyrics lookup timeout
+    const result = await fetchClientWordLyrics(title, artist, duration, fetcher);
+    if (result) {
+      return jsonResponse(result satisfies LyricsResponse);
     }
-    return jsonResponse({ mode: 'none', source: 'lrclib', lines: [] } satisfies LyricsResponse);
+    return jsonResponse({ mode: 'none', source: 'none', lines: [] } satisfies LyricsResponse);
   }
 
   if (pathname === '/api/artist') {
     const name = (params.get('name') || '').trim();
-    if (!name) return jsonResponse({ error: 'Missing artist name' }, 400);
-    const [tracks, albums] = await Promise.all([
-      searchSaavnTracks(name, 16, fetcher),
-      searchSaavnAlbums(name, 10, fetcher),
-    ]);
-    return jsonResponse({
-      name,
-      genre: 'Music',
-      artwork: tracks[0]?.artwork || albums[0]?.artwork || '',
-      bio: '',
-      topTracks: tracks,
-      albums,
-      singles: [],
-    });
+    const id = (params.get('id') || '').trim() || undefined;
+    if (!name && !id) return jsonResponse({ error: 'Missing artist name or id' }, 400);
+    const profile = await fetchArtistProfileClient(name, id);
+    return jsonResponse(profile);
   }
 
   if (pathname === '/api/album') {
     const id = (params.get('id') || '').trim();
     const title = (params.get('title') || '').trim();
     const artist = (params.get('artist') || '').trim();
-    const cleanId = id.startsWith('saavn-album:') ? id.slice('saavn-album:'.length) : id;
-    if (cleanId) {
-      try {
-        const res = await fetcher(`${SAAVN_API}/albums?id=${encodeURIComponent(cleanId)}`, {
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as {
-            data?: {
-              name?: string;
-              primaryArtists?: string;
-              image?: unknown;
-              year?: string;
-              songs?: Array<Record<string, unknown>>;
-            };
-          };
-          const d = json?.data;
-          if (d?.songs?.length) {
-            return jsonResponse({
-              id,
-              title: decodeHtmlEntities(String(d.name || title || 'Album')),
-              artist: decodeHtmlEntities(String(d.primaryArtists || artist || 'Artist')),
-              artwork: pickBestSaavnImage(d.image),
-              year: d.year ? String(d.year) : undefined,
-              tracks: d.songs.map(mapSaavnSong).filter((t): t is TrackItem => Boolean(t)),
-            });
-          }
-        }
-      } catch {
-        // fall through to search
-      }
+    const detail = await fetchAlbumDetailClient(id, title, artist);
+    if (!detail) {
+      return jsonResponse({ error: 'Album not found' }, 404);
     }
-    const q = `${artist} ${title}`.trim() || title || artist;
-    const tracks = q ? await searchSaavnTracks(q, 12, fetcher) : [];
+    return jsonResponse(detail);
+  }
+
+  if (pathname === '/api/mv-streams') {
+    const title = (params.get('title') || '').trim();
+    const artist = (params.get('artist') || '').trim();
+    const mv = await fetchMusicVideoClient(title, artist);
+    if (!mv) {
+      return jsonResponse({ ok: false, streams: [], reason: 'No preview video found' });
+    }
     return jsonResponse({
-      id,
-      title: title || 'Album',
-      artist: artist || 'Artist',
-      artwork: tracks[0]?.artwork || '',
-      tracks,
+      ok: true,
+      title: mv.title || title,
+      duration: mv.duration,
+      streams: [],
+      fallbackPreviewUrl: mv.videoUrl,
     });
   }
 

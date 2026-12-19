@@ -1073,46 +1073,51 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     return () => window.removeEventListener('click', closeMenus);
   }, [heroMenuOpen, activeSongMenuId, visualMenuOpen]);
 
+  const safeAlbums = useMemo(() => (Array.isArray(profile?.albums) ? profile.albums : []), [profile?.albums]);
+  const safeTracks = useMemo(() => (Array.isArray(profile?.tracks) ? profile.tracks : []), [profile?.tracks]);
+
   const featuredRelease = useMemo(
-    () => profile.albums[0] || profile.singlesAndEps?.[0] || null,
-    [profile.albums, profile.singlesAndEps]
+    () => safeAlbums[0] || profile?.singlesAndEps?.[0] || null,
+    [safeAlbums, profile?.singlesAndEps]
   );
 
   const albumYearByTitle = useMemo(() => {
     const map = new Map<string, AlbumSummary>();
     const pool = [
-      ...profile.albums,
-      ...(profile.singlesAndEps || []),
-      ...(profile.liveAlbums || []),
-      ...(profile.compilations || []),
-      ...(profile.appearsOn || []),
+      ...safeAlbums,
+      ...(profile?.singlesAndEps || []),
+      ...(profile?.liveAlbums || []),
+      ...(profile?.compilations || []),
+      ...(profile?.appearsOn || []),
     ];
     for (const alb of pool) {
-      map.set(alb.title.toLowerCase(), alb);
+      if (alb?.title) {
+        map.set(alb.title.toLowerCase(), alb);
+      }
     }
     return map;
-  }, [profile]);
+  }, [safeAlbums, profile?.singlesAndEps, profile?.liveAlbums, profile?.compilations, profile?.appearsOn]);
 
   const artistIsCurrentlyPlaying = useMemo(
-    () => Boolean(currentTrackId && isPlaying && profile.tracks.some((t) => t.id === currentTrackId)),
-    [currentTrackId, isPlaying, profile.tracks]
+    () => Boolean(currentTrackId && isPlaying && safeTracks.some((t) => t?.id === currentTrackId)),
+    [currentTrackId, isPlaying, safeTracks]
   );
 
   const handlePlayAllTop = useCallback(() => {
-    if (profile.tracks.length > 0) {
-      onPlayTrack(profile.tracks[0], profile.tracks);
+    if (safeTracks.length > 0) {
+      onPlayTrack(safeTracks[0], safeTracks);
     } else if (featuredRelease?.tracks?.length) {
       onPlayTrack(featuredRelease.tracks[0], featuredRelease.tracks);
     }
-  }, [profile.tracks, featuredRelease, onPlayTrack]);
+  }, [safeTracks, featuredRelease, onPlayTrack]);
 
   const handleShuffleArtist = useCallback(() => {
-    if (profile.tracks.length > 0) {
-      onShuffleTracks(profile.tracks);
+    if (safeTracks.length > 0) {
+      onShuffleTracks(safeTracks);
     } else if (featuredRelease?.tracks?.length) {
       onShuffleTracks(featuredRelease.tracks);
     }
-  }, [profile.tracks, featuredRelease, onShuffleTracks]);
+  }, [safeTracks, featuredRelease, onShuffleTracks]);
 
   const handleQuickPlayRelease = useCallback(
     async (release: AlbumSummary) => {
@@ -1276,7 +1281,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     );
   }
 
-  const displayedTopSongs = showAllTopSongs ? profile.tracks : profile.tracks.slice(0, 8);
+  const displayedTopSongs = showAllTopSongs ? safeTracks : safeTracks.slice(0, 8);
 
   return (
     <div
@@ -1822,7 +1827,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                       type="button"
                       onClick={() => {
                         setHeroMenuOpen(false);
-                        profile.tracks.slice(0, 8).forEach((tItem) => onAddToQueue(tItem));
+                        safeTracks.slice(0, 8).forEach((tItem) => onAddToQueue(tItem));
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs sm:text-sm font-medium text-zinc-900 dark:text-white hover:bg-zinc-100 dark:hover:bg-white/10 transition-colors"
                     >
@@ -1898,16 +1903,16 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                   </div>
                   <p className="mt-0.5 text-xs font-medium text-white/65">
                     {[
-                      profile.genre,
-                      profile.albums.length > 0
+                      profile?.genre,
+                      safeAlbums.length > 0
                         ? lang === 'en'
-                          ? `${profile.albums.length} albums`
-                          : `${profile.albums.length} อัลบั้ม`
+                          ? `${safeAlbums.length} albums`
+                          : `${safeAlbums.length} อัลบั้ม`
                         : '',
-                      profile.tracks.length > 0
+                      safeTracks.length > 0
                         ? lang === 'en'
-                          ? `${profile.tracks.length} top songs`
-                          : `${profile.tracks.length} เพลงเด่น`
+                          ? `${safeTracks.length} top songs`
+                          : `${safeTracks.length} เพลงเด่น`
                         : '',
                     ]
                       .filter(Boolean)
@@ -2041,7 +2046,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={() => profile.tracks.length > 8 && setShowAllTopSongs((v) => !v)}
+                onClick={() => safeTracks.length > 8 && setShowAllTopSongs((v) => !v)}
                 className="group inline-flex items-center gap-1 text-left focus:outline-none"
               >
                 <h2 className={`font-display text-lg sm:text-xl font-bold tracking-tight ${useDark ? 'text-white' : 'text-zinc-900'}`}>
@@ -2054,7 +2059,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                   }`}
                 />
               </button>
-              {profile.tracks.length > 8 && (
+              {safeTracks.length > 8 && (
                 <button
                   type="button"
                   onClick={() => setShowAllTopSongs((v) => !v)}
@@ -2069,8 +2074,8 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                       ? 'Show Less'
                       : 'แสดงน้อยลง'
                     : lang === 'en'
-                    ? `See All (${profile.tracks.length})`
-                    : `ดูทั้งหมด (${profile.tracks.length})`}
+                    ? `See All (${safeTracks.length})`
+                    : `ดูทั้งหมด (${safeTracks.length})`}
                 </button>
               )}
             </div>
@@ -2083,7 +2088,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                   <ArtistTopSongRow
                     key={track.id}
                     track={track}
-                    tracksContext={profile.tracks}
+                    tracksContext={safeTracks}
                     subtitle={subtitle}
                     matchedAlbum={matchedAlbum}
                     isCurrent={currentTrackId === track.id}
@@ -2111,12 +2116,12 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
         </section>
 
         {/* 3. ALBUMS CAROUSEL */}
-        {profile.albums.length > 0 && (
+        {safeAlbums.length > 0 && (
           <AlbumCarouselSection
             title={lang === 'en' ? 'Albums' : 'อัลบั้ม'}
-            items={profile.albums}
+            items={safeAlbums}
             batterySaver={batterySaver}
-            revealKey={`artist:${profile.name}:albums`}
+            revealKey={`artist:${profile?.name}:albums`}
             useDarkSurface={useDark}
             lang={lang}
             onOpenAlbum={onOpenAlbum}

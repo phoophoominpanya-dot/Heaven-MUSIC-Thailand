@@ -38,7 +38,7 @@ interface ListenNowViewProps {
   onAddToQueue: (track: TrackItem) => void;
   onToggleFavorite: (track: TrackItem) => void;
   onToggleOffline: (track: TrackItem) => void;
-  onArtistClick: (artist: string, preferredArtwork?: string) => void;
+  onArtistClick: (artist: string, preferredArtwork?: string, artistId?: string) => void;
   onOpenTrackMenu?: (track: TrackItem, anchor?: { x: number; y: number }) => void;
   onBrowseSearch?: () => void;
   onSeeAllArtists?: () => void;
@@ -625,7 +625,7 @@ const ListenNowViewComponent: React.FC<ListenNowViewProps> = ({
                   <button
                     key={artist.id || `artist-${artist.name.trim().toLowerCase()}-${idx}`}
                     type="button"
-                    onClick={() => onArtistClick(artist.name, artist.artwork)}
+                    onClick={() => onArtistClick(artist.name, artist.artwork, artist.id)}
                     style={!reduceMotion ? { animationDelay: `${Math.min(idx, 10) * 35}ms` } : undefined}
                     className={`group flex w-32 sm:w-36 shrink-0 snap-start flex-col items-center text-center focus:outline-none ${
                       !reduceMotion ? 'animate-card-enter' : ''

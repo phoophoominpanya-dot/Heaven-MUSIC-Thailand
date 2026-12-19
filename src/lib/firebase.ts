@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
@@ -11,6 +13,7 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
+import { isPackagedAuthRuntime, openAuthInExternalBrowser } from '../utils/authPlatform';
 import {
   getFirestore,
   doc,
@@ -354,20 +357,49 @@ export function onFirebaseAuthChanged(callback: (user: User | null) => void): Un
   return onAuthStateChanged(services.auth, callback);
 }
 
-export async function signInWithGooglePopup(): Promise<User> {
-  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    throw new Error(
-      'auth/unsupported-origin: Google Sign-In cannot run from a file:// URL. Launch the packaged desktop app via its HTTP origin or configure HEAVEN_APP_URL.'
-    );
+export async function completeGoogleRedirectResult(): Promise<User | null> {
+  const services = getFirebaseServices();
+  if (!services) return null;
+  try {
+    const res = await getRedirectResult(services.auth);
+    return res?.user || null;
+  } catch {
+    return null;
   }
+}
+
+export async function signInWithGooglePopup(): Promise<User> {
   const services = getFirebaseServices();
   if (!services) {
     throw new Error('Firebase is not configured yet. Please check Cloud Sync settings.');
   }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(services.auth, provider);
-  return cred.user;
+
+  // Normal web & hosted HTTPS origin: preserve existing popup flow
+  const proto = typeof window !== 'undefined' ? window.location.protocol : 'https:';
+  if (!isPackagedAuthRuntime() && proto !== 'file:' && proto !== 'capacitor:' && proto !== 'ionic:') {
+    const cred = await signInWithPopup(services.auth, provider);
+    return cred.user;
+  }
+
+  // Packaged Electron (file://) or Capacitor Android WebView:
+  // Google blocks popups on file://; prefer redirect or external system browser.
+  if (proto === 'http:' || proto === 'https:') {
+    try {
+      await signInWithRedirect(services.auth, provider);
+      return new Promise<User>(() => {});
+    } catch {
+      // fall through to external browser notice
+    }
+  }
+
+  // Launch hosted auth page in external system browser (or custom scheme callback)
+  const fallbackUrl = 'https://heaven-music-2028.ai.studio/#/account';
+  await openAuthInExternalBrowser(fallbackUrl).catch(() => {});
+  throw new Error(
+    'auth/external-browser-opened: Opened sign-in in your system browser. You can also continue with Email/Password or Local Account immediately.'
+  );
 }
 
 export async function signInWithEmail(

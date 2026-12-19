@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Play, Search } from 'lucide-react';
 import { enrichArtistProfile } from '../../data/artistMockCatalog';
 import { useI18n } from '../../i18n/useTranslation';
+import { fetchArtistProfileClient } from '../../utils/clientArtist';
+import { fetchArtistBioClient } from '../../utils/clientCatalog';
 import {
   clearSavedScrollTop,
   getCachedArtistProfile,
@@ -28,12 +30,14 @@ import { VerifiedBadge } from '../VerifiedBadge';
 interface ArtistsViewProps {
   artists: ArtistSummary[];
   featuredTracks?: TrackItem[];
+  libraryTracks?: TrackItem[];
   selectedArtistName: string | null;
+  selectedArtistId?: string | null;
   lockedArtistArtwork?: string | null;
   batterySaver: boolean;
   animationLevel?: AnimationLevel;
   performanceTier?: PerformanceTier;
-  onSelectArtist: (name: string | null, preferredArtwork?: string) => void;
+  onSelectArtist: (name: string | null, preferredArtwork?: string, artistId?: string) => void;
   onMvOpenChange?: (isOpen: boolean) => void;
   currentTrackId?: string;
   isPlaying: boolean;
@@ -51,7 +55,9 @@ interface ArtistsViewProps {
 const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
   artists,
   featuredTracks = [],
+  libraryTracks = [],
   selectedArtistName,
+  selectedArtistId = null,
   lockedArtistArtwork = null,
   batterySaver,
   animationLevel = 'rich',
@@ -138,10 +144,57 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     setLoading(true);
     (async () => {
       try {
-        const res = await fetch(`/api/artist?name=${encodeURIComponent(selectedArtistName)}&lang=${lang}`);
-        if (!res.ok) throw new Error('Failed');
-        const data: ArtistProfile = await res.json();
-        const enriched = enrichArtistProfile(data, lang);
+        console.info('[ArtistProfile] Loading profile:', {
+          artistName: selectedArtistName,
+          artistId: selectedArtistId,
+          lang,
+        });
+
+        let data: Partial<ArtistProfile> | null = null;
+        try {
+          const qs = new URLSearchParams({ name: selectedArtistName, lang });
+          if (selectedArtistId) qs.set('id', selectedArtistId);
+          const res = await fetch(`/api/artist?${qs.toString()}`);
+          if (res.ok) {
+            data = (await res.json()) as Partial<ArtistProfile>;
+          } else {
+            console.warn('[ArtistProfile] /api/artist returned status:', res.status);
+          }
+        } catch (apiErr) {
+          console.warn('[ArtistProfile] /api/artist failed, falling back to client iTunes API:', apiErr);
+        }
+
+        const hasApiTracks = Array.isArray(data?.tracks) && data.tracks.length > 0;
+        const hasApiAlbums = Array.isArray(data?.albums) && data.albums.length > 0;
+
+        if (!data || (!hasApiTracks && !hasApiAlbums)) {
+          console.info('[ArtistProfile] Using client-side iTunes fallback for:', selectedArtistName);
+          data = await fetchArtistProfileClient(
+            selectedArtistName,
+            selectedArtistId,
+            lockedArtworkRef.current
+          );
+        }
+
+        const normalized: ArtistProfile = {
+          name: data?.name || selectedArtistName,
+          genre: data?.genre || 'Music',
+          artwork: data?.artwork || lockedArtworkRef.current || '',
+          heroBackdrop: data?.heroBackdrop || data?.artwork || lockedArtworkRef.current || '',
+          heroIsWide: data?.heroIsWide,
+          motionVideoUrl: data?.motionVideoUrl,
+          bio: data?.bio || '',
+          albums: Array.isArray(data?.albums) ? data.albums : [],
+          singlesAndEps: Array.isArray(data?.singlesAndEps) ? data.singlesAndEps : [],
+          liveAlbums: Array.isArray(data?.liveAlbums) ? data.liveAlbums : [],
+          compilations: Array.isArray(data?.compilations) ? data.compilations : [],
+          appearsOn: Array.isArray(data?.appearsOn) ? data.appearsOn : [],
+          musicVideos: Array.isArray(data?.musicVideos) ? data.musicVideos : [],
+          artistPlaylists: Array.isArray(data?.artistPlaylists) ? data.artistPlaylists : [],
+          tracks: Array.isArray(data?.tracks) ? data.tracks : [],
+        };
+
+        const enriched = enrichArtistProfile(normalized, lang);
         const pinned = getPinnedArtistPortrait(selectedArtistName);
         const lockedArt = pinned || enriched.artwork || lockedArtworkRef.current;
         const finalProfile: ArtistProfile = {
@@ -150,11 +203,14 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
           heroBackdrop: lockedArt,
           heroIsWide: pinned ? false : lockedArt === enriched.heroBackdrop ? enriched.heroIsWide : false,
         };
-        setCachedArtistProfile(selectedArtistName, lang, finalProfile);
+        if (finalProfile.tracks.length > 0 || finalProfile.albums.length > 0) {
+          setCachedArtistProfile(selectedArtistName, lang, finalProfile);
+        }
         if (!cancelled) {
           setProfile(finalProfile);
         }
-      } catch {
+      } catch (err) {
+        console.error('[ArtistProfile] Unhandled error loading artist profile:', selectedArtistName, err);
         if (!cancelled) setProfile(null);
       } finally {
         if (!cancelled) setLoading(false);
@@ -163,7 +219,7 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedArtistName, lang]);
+  }, [selectedArtistName, selectedArtistId, lang]);
 
   // Only fill missing artwork or enforce pinned portraits (never overwrite an authentic artist portrait)
   useEffect(() => {
@@ -202,20 +258,49 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     setRestoreScrollNonce((n) => n + 1);
   }, []);
 
+  // Lazily enrich missing artist bio via Wikipedia REST API
+  useEffect(() => {
+    if (!selectedArtistName || !profile || (profile.bio && profile.bio.trim().length > 20)) return;
+    let cancelled = false;
+    (async () => {
+      const bio = await fetchArtistBioClient(profile.name || selectedArtistName, lang);
+      if (!cancelled && bio) {
+        setProfile((prev) => {
+          if (!prev || prev.bio?.trim()) return prev;
+          const updated: ArtistProfile = { ...prev, bio };
+          setCachedArtistProfile(selectedArtistName, lang, updated);
+          return updated;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedArtistName, profile?.name, profile?.bio, lang]);
+
   const directoryArtists = useMemo(() => {
     const seen = new Set<string>();
-    return artists
-      .filter((a) => {
-        const key = a.name.trim().toLowerCase();
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map((a) => {
-        const pinned = getPinnedArtistPortrait(a.name);
-        return pinned && a.artwork !== pinned ? { ...a, artwork: pinned } : a;
+    const list: ArtistSummary[] = [];
+    const pushArtist = (art: ArtistSummary) => {
+      const clean = (art.name || '').trim();
+      const key = clean.toLowerCase();
+      if (!clean || clean === 'Unknown Artist' || seen.has(key)) return;
+      seen.add(key);
+      const pinned = getPinnedArtistPortrait(clean);
+      list.push({
+        ...art,
+        name: clean,
+        artwork: pinned || art.artwork || '',
       });
-  }, [artists]);
+    };
+
+    for (const a of artists) pushArtist(a);
+    for (const tr of [...featuredTracks, ...libraryTracks]) {
+      const primary = (tr.artist || '').split(/,|&|\bfeat\.?|\bft\.?/i)[0]?.trim();
+      if (primary) pushArtist({ name: primary, genre: 'Pop', artwork: tr.artwork || '' });
+    }
+    return list;
+  }, [artists, featuredTracks, libraryTracks]);
 
   const spotlightArtist = useMemo(() => {
     return directoryArtists.find((a) => Boolean(a.artwork)) || directoryArtists[0] || null;
@@ -419,7 +504,7 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => onSelectArtist(spotlightArtist.name, spotlightArtist.artwork)}
+                  onClick={() => onSelectArtist(spotlightArtist.name, spotlightArtist.artwork, spotlightArtist.id)}
                   className="tactile-btn inline-flex h-11 items-center gap-1.5 rounded-full bg-rose-500 px-6 text-xs sm:text-sm font-semibold text-white hover:bg-rose-600 transition-colors"
                 >
                   <span>{t('openArtistPage')}</span>
@@ -447,7 +532,7 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
           <button
             key={art.id || art.name}
             type="button"
-            onClick={() => onSelectArtist(art.name, art.artwork)}
+            onClick={() => onSelectArtist(art.name, art.artwork, art.id)}
             style={!reduceMotion ? { animationDelay: `${Math.min(idx, 12) * 35}ms` } : undefined}
             className={`group flex flex-col items-center rounded-2xl bg-white dark:bg-[#141419] border border-zinc-200/80 dark:border-white/[0.08] p-4 text-center hover:border-zinc-300 dark:hover:border-white/20 hover:-translate-y-1 transition-all duration-300 shadow-sm dark:shadow-none ${
               !reduceMotion ? 'animate-card-enter' : ''
