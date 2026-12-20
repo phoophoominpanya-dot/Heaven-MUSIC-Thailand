@@ -11,8 +11,9 @@ let localOrigin = null;
 let pendingDeepLink = null;
 
 // Native zero-dependency Discord Local RPC client (named pipe / unix socket)
-const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1345000000000000000';
-let discordEnabled = true;
+const rawDiscordClientId = String(process.env.DISCORD_CLIENT_ID || '').trim();
+const DISCORD_CLIENT_ID = /^\d{15,25}$/.test(rawDiscordClientId) ? rawDiscordClientId : '';
+let discordEnabled = Boolean(DISCORD_CLIENT_ID);
 let discordConnected = false;
 let discordSocket = null;
 let discordLastActivity = null;
@@ -97,7 +98,7 @@ function destroyDiscordSocket() {
 }
 
 function connectDiscordIpc(pathIndex = 0) {
-  if (!discordEnabled) return;
+  if (!discordEnabled || !DISCORD_CLIENT_ID) return;
   if (discordSocket && !discordSocket.destroyed) return;
   const paths = getDiscordIpcPaths();
   if (pathIndex >= paths.length) {
@@ -408,6 +409,309 @@ async function resolveSaavnAudio(id, query) {
   return null;
 }
 
+const ELECTRON_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+function cleanWs(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim();
+}
+
+function readJsonBody(req, maxBytes = 512 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function fetchPublicTextElectron(rawUrl, maxRedirects = 4) {
+  let current = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safe = await validatePublicHttpsUrl(current, null);
+    if (!safe) return null;
+    const res = await fetch(safe.toString(), {
+      headers: {
+        'User-Agent': ELECTRON_UA,
+        'Accept-Language': 'en-US,en;q=0.9,th;q=0.8',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return null;
+      current = new URL(loc, safe.toString()).toString();
+      continue;
+    }
+    if (!res.ok) return null;
+    const text = await res.text();
+    return { finalUrl: safe.toString(), text: text.slice(0, 2.5 * 1024 * 1024) };
+  }
+  return null;
+}
+
+function makeElectronResolveTrack(title, artist, album, duration, artwork) {
+  const t = cleanWs(title) || 'Untitled';
+  const a = cleanWs(artist) || 'Unknown Artist';
+  const dur = Math.max(0, Math.round(Number(duration) || 0));
+  return {
+    id: `resolve:${encodeURIComponent(a)}|${encodeURIComponent(t)}|${dur}`,
+    title: t,
+    artist: a,
+    album: cleanWs(album) || 'Imported Playlist',
+    duration: dur,
+    artwork: artwork || '',
+    source: 'resolve',
+    fallbackQuery: `${a} ${t}`,
+  };
+}
+
+function parseElectronPlaylistText(rawText, fallbackName) {
+  const lines = String(rawText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const tracks = [];
+  for (const line of lines) {
+    if (tracks.length >= 150) break;
+    if (/^#EXTM3U|^#PLAYLIST:/i.test(line) || /^https?:\/\//i.test(line)) continue;
+    const cleaned = line.replace(/^#EXTINF:[^,]*,/, '').trim();
+    const parts = cleaned.split(/\s+[-–—]\s+/);
+    if (parts.length >= 2) {
+      tracks.push(makeElectronResolveTrack(parts.slice(1).join(' - '), parts[0], fallbackName, 0, ''));
+    } else if (cleaned) {
+      tracks.push(makeElectronResolveTrack(cleaned, 'Unknown Artist', fallbackName, 0, ''));
+    }
+  }
+  return { name: fallbackName, sourceLabel: 'Text / File', tracks };
+}
+
+async function importPlaylistElectron(payload) {
+  const rawUrl = cleanWs(payload?.url || '');
+  const rawText = String(payload?.text || '');
+  const customName = cleanWs(payload?.name || '');
+  const lang = payload?.lang === 'en' ? 'en' : 'th';
+  const defaultName = customName || (lang === 'en' ? 'Imported Playlist' : 'เพลย์ลิสต์นำเข้า');
+
+  if (!rawUrl && rawText.trim()) {
+    const trimmed = rawText.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const j = JSON.parse(trimmed);
+        const list = Array.isArray(j) ? j : j.tracks?.data || j.tracks?.items || j.tracks || j.items || j.songs || [];
+        const tracks = [];
+        for (const item of list.slice(0, 150)) {
+          const obj = item?.track || item;
+          const t = cleanWs(obj?.title || obj?.name || obj?.trackName);
+          if (!t) continue;
+          const a = cleanWs(
+            Array.isArray(obj?.artists)
+              ? obj.artists.map((x) => x?.name).filter(Boolean).join(', ')
+              : obj?.artist?.name || obj?.artist || obj?.artistName || 'Unknown Artist'
+          );
+          tracks.push(makeElectronResolveTrack(t, a, cleanWs(j.name || j.title || defaultName), obj?.duration || 0, obj?.artwork || ''));
+        }
+        if (tracks.length) return { name: customName || cleanWs(j.name || j.title) || defaultName, sourceLabel: 'JSON', tracks };
+      } catch {
+        // fall through to text lines
+      }
+    }
+    return parseElectronPlaylistText(rawText, defaultName);
+  }
+
+  if (!rawUrl) return null;
+
+  // Spotify playlist / album
+  let normalized = rawUrl;
+  const spUri = normalized.match(/^spotify:(playlist|album):([a-zA-Z0-9]+)$/i);
+  if (spUri) normalized = `https://open.spotify.com/${spUri[1].toLowerCase()}/${spUri[2]}`;
+  if (!/^https?:\/\//i.test(normalized)) normalized = `https://${normalized}`;
+
+  if (/(open\.spotify\.com|spotify\.link|spoti\.fi)/i.test(normalized)) {
+    let spTarget = normalized;
+    if (spTarget.includes('spotify.link') || spTarget.includes('spoti.fi')) {
+      const r = await fetchPublicTextElectron(spTarget).catch(() => null);
+      if (r?.finalUrl) spTarget = r.finalUrl;
+    }
+    const m = spTarget.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|album)\/([a-zA-Z0-9]+)/i);
+    if (m) {
+      const embed = await fetchPublicTextElectron(`https://open.spotify.com/embed/${m[1].toLowerCase()}/${m[2]}`).catch(() => null);
+      const nextMatch = embed?.text?.match(/<script\s+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+      if (nextMatch?.[1]) {
+        const nextJson = JSON.parse(nextMatch[1]);
+        const entity = nextJson?.props?.pageProps?.state?.data?.entity;
+        const name = cleanWs(entity?.name || entity?.title) || `Spotify ${m[1]}`;
+        const cover = entity?.coverArt?.sources?.[0]?.url || entity?.visualIdentity?.image?.[0]?.url || '';
+        const list = entity?.trackList || entity?.tracks?.items || [];
+        const tracks = [];
+        for (const item of list.slice(0, 150)) {
+          const obj = item?.track || item;
+          const title = cleanWs(obj?.title || obj?.name);
+          if (!title) continue;
+          const artist = cleanWs(
+            obj?.subtitle ||
+              (Array.isArray(obj?.artists) ? obj.artists.map((a) => a?.name).filter(Boolean).join(', ') : '') ||
+              'Unknown Artist'
+          );
+          const rawDur = Number(obj?.duration ?? obj?.duration_ms ?? 0);
+          const dur = rawDur > 1000 ? Math.round(rawDur / 1000) : rawDur;
+          tracks.push(makeElectronResolveTrack(title, artist, name, dur, cover));
+        }
+        if (tracks.length) return { name: customName || name, sourceLabel: 'Spotify', tracks };
+      }
+    }
+    return null;
+  }
+
+  // Deezer playlist / album
+  if (/(deezer\.com|deezer\.page\.link)/i.test(normalized)) {
+    let dzTarget = normalized;
+    if (dzTarget.includes('deezer.page.link')) {
+      const r = await fetchPublicTextElectron(dzTarget).catch(() => null);
+      if (r?.finalUrl) dzTarget = r.finalUrl;
+    }
+    const m = dzTarget.match(/deezer\.com\/(?:[a-z]{2}\/)?(playlist|album)\/(\d+)/i);
+    if (m) {
+      const r = await fetchPublicTextElectron(`https://api.deezer.com/${m[1].toLowerCase()}/${m[2]}`).catch(() => null);
+      if (r?.text) {
+        const data = JSON.parse(r.text);
+        const list = data?.tracks?.data || [];
+        const tracks = list.slice(0, 150).map((t) =>
+          makeElectronResolveTrack(
+            t.title,
+            t.artist?.name,
+            t.album?.title || data.title || 'Deezer',
+            t.duration,
+            t.album?.cover_xl || t.album?.cover_big || data.cover_xl || data.picture_xl || ''
+          )
+        );
+        if (tracks.length) return { name: customName || cleanWs(data.title) || 'Deezer Playlist', sourceLabel: 'Deezer', tracks };
+      }
+    }
+    return null;
+  }
+
+  // Apple Music album & playlist
+  if (/music\.apple\.com/i.test(normalized)) {
+    const albumMatch = normalized.match(/\/album\/[^/]+\/(?:id)?(\d+)/i);
+    if (albumMatch?.[1]) {
+      const r = await fetchPublicTextElectron(`https://itunes.apple.com/lookup?id=${albumMatch[1]}&entity=song&limit=200`).catch(() => null);
+      if (r?.text) {
+        const data = JSON.parse(r.text);
+        const results = data?.results || [];
+        const col = results.find((x) => x.wrapperType === 'collection');
+        const songs = results.filter((x) => x.wrapperType === 'track');
+        if (songs.length) {
+          const tracks = songs.slice(0, 150).map((s) =>
+            makeElectronResolveTrack(
+              s.trackName,
+              s.artistName,
+              s.collectionName || col?.collectionName || 'Apple Music',
+              Math.round((s.trackTimeMillis || 0) / 1000),
+              String(s.artworkUrl100 || '').replace('100x100bb', '600x600bb')
+            )
+          );
+          return { name: customName || cleanWs(col?.collectionName) || 'Apple Music Album', sourceLabel: 'Apple Music', tracks };
+        }
+      }
+    }
+    const page = await fetchPublicTextElectron(normalized).catch(() => null);
+    const serMatch = page?.text?.match(/<script[^>]+id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/i);
+    if (serMatch?.[1]) {
+      const json = JSON.parse(serMatch[1]);
+      const tracks = [];
+      const seen = new Set();
+      let plName = '';
+      const walk = (node) => {
+        if (!node || typeof node !== 'object' || tracks.length >= 150) return;
+        if (Array.isArray(node)) {
+          for (const item of node) walk(item);
+          return;
+        }
+        if (!plName && node.playlistHeader?.title) plName = cleanWs(node.playlistHeader.title);
+        if (typeof node.title === 'string' && typeof node.artistName === 'string' && node.duration) {
+          const key = `${node.title}::${node.artistName}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            const rawArt = String(node.artwork?.dictionary?.url || node.artwork?.url || '')
+              .replace('{w}', '600')
+              .replace('{h}', '600')
+              .replace('{f}', 'jpg');
+            const rawDur = Number(node.duration || 0);
+            tracks.push(makeElectronResolveTrack(node.title, node.artistName, node.albumName || 'Apple Music', rawDur > 1000 ? rawDur / 1000 : rawDur, rawArt));
+          }
+        }
+        for (const v of Object.values(node)) walk(v);
+      };
+      walk(json);
+      if (tracks.length) return { name: customName || plName || 'Apple Music Playlist', sourceLabel: 'Apple Music', tracks };
+    }
+    return null;
+  }
+
+  // YouTube / YouTube Music playlist
+  const ytMatch = normalized.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+  if (ytMatch?.[1] && /(youtube\.com|youtu\.be)/i.test(normalized)) {
+    const page = await fetchPublicTextElectron(`https://www.youtube.com/playlist?list=${encodeURIComponent(ytMatch[1])}`).catch(() => null);
+    const initMatch = page?.text?.match(/var\s+ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+    if (initMatch?.[1]) {
+      const ytData = JSON.parse(initMatch[1]);
+      const title =
+        ytData?.metadata?.playlistMetadataRenderer?.title ||
+        ytData?.header?.playlistHeaderRenderer?.title?.simpleText ||
+        'YouTube Playlist';
+      const tabs = ytData?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
+      const items =
+        tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents?.[0]?.itemSectionRenderer?.contents?.[0]
+          ?.playlistVideoListRenderer?.contents || [];
+      const tracks = [];
+      for (const item of items) {
+        if (tracks.length >= 150) break;
+        const r = item?.playlistVideoRenderer;
+        if (!r?.videoId) continue;
+        const t = r.title?.runs?.map((x) => x.text || '').join('') || r.title?.simpleText || 'Untitled';
+        const a = (r.shortBylineText?.runs?.[0]?.text || r.longBylineText?.runs?.[0]?.text || 'Unknown Artist')
+          .replace(/\s*-\s*Topic$/i, '')
+          .trim();
+        const thumbs = r.thumbnail?.thumbnails || [];
+        tracks.push({
+          id: `piped:${r.videoId}`,
+          videoId: r.videoId,
+          title: cleanWs(t),
+          artist: cleanWs(a),
+          album: cleanWs(title),
+          duration: Math.max(0, Number(r.lengthSeconds) || 0),
+          artwork: thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`,
+          source: 'piped',
+          fallbackQuery: `${cleanWs(a)} ${cleanWs(t)}`,
+        });
+      }
+      if (tracks.length) return { name: customName || cleanWs(title), sourceLabel: 'YouTube / YouTube Music', tracks };
+    }
+  }
+
+  // Generic public text/M3U/CSV/JSON URL
+  const fetched = await fetchPublicTextElectron(normalized).catch(() => null);
+  if (fetched?.text) {
+    return parseElectronPlaylistText(fetched.text, defaultName);
+  }
+  return null;
+}
+
 function startEmbeddedServer(distDir) {
   const remoteApiBase = (process.env.HEAVEN_API_BASE_URL || '').trim().replace(/\/+$/, '');
 
@@ -460,6 +764,39 @@ function startEmbeddedServer(distDir) {
             return res.end('Stream unavailable');
           }
           return proxyUpstream(req, res, audioUrl, ALLOWED_AUDIO_HOSTS);
+        }
+
+        // Local native CORS-free playlist importer for packaged Windows desktop builds
+        if (pathname === '/api/import-playlist' && req.method === 'POST') {
+          try {
+            const payload = await readJsonBody(req);
+            const result = await importPlaylistElectron(payload);
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Access-Control-Allow-Origin', localOrigin || 'http://localhost:17841');
+            if (!result || !result.tracks || !result.tracks.length) {
+              res.writeHead(422);
+              return res.end(
+                JSON.stringify({
+                  error:
+                    payload?.lang === 'en'
+                      ? 'No tracks found from this link. Make sure the playlist is public, or paste track names in the Text tab.'
+                      : 'ไม่พบรายชื่อเพลงในลิงก์นี้ กรุณาตรวจสอบว่าเพลย์ลิสต์เป็นสาธารณะ หรือสลับไปวางรายชื่อเพลงในแท็บข้อความ',
+                })
+              );
+            }
+            res.writeHead(200);
+            return res.end(
+              JSON.stringify({
+                name: result.name,
+                sourceLabel: result.sourceLabel,
+                totalParsed: result.tracks.length,
+                tracks: result.tracks,
+              })
+            );
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+            return res.end(JSON.stringify({ error: err?.message || 'Playlist import failed' }));
+          }
         }
 
         // Static file serving with strict base-dir confinement
@@ -620,12 +957,13 @@ ipcMain.handle('shell:open-external', async (_event, rawUrl) => {
 
 ipcMain.handle('discord:get-status', () => ({
   supported: true,
+  configured: Boolean(DISCORD_CLIENT_ID),
   enabled: discordEnabled,
   connected: discordConnected,
 }));
 
 ipcMain.handle('discord:set-enabled', (_event, enabled) => {
-  discordEnabled = Boolean(enabled);
+  discordEnabled = Boolean(enabled) && Boolean(DISCORD_CLIENT_ID);
   if (discordEnabled) {
     connectDiscordIpc(0);
     if (discordConnected && discordLastActivity) pushDiscordActivity(discordLastActivity);
@@ -639,7 +977,12 @@ ipcMain.handle('discord:set-enabled', (_event, enabled) => {
     }
     destroyDiscordSocket();
   }
-  return { supported: true, enabled: discordEnabled, connected: discordConnected };
+  return {
+    supported: true,
+    configured: Boolean(DISCORD_CLIENT_ID),
+    enabled: discordEnabled,
+    connected: discordConnected,
+  };
 });
 
 ipcMain.handle('discord:update-activity', (_event, activity) => {

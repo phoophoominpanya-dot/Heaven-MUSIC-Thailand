@@ -54,6 +54,7 @@ import { getPinnedArtistPortrait } from './utils/mediaCache';
 import { loadCustomProfile } from './utils/userProfileStore';
 import {
   clearDiscordRpcActivity,
+  detectDesktopRuntime,
   isDesktopWindowEnvironment,
   setDiscordRpcEnabled as syncDiscordRpcEnabled,
   subscribeDesktopWindowEnvironment,
@@ -181,6 +182,8 @@ function AppContent({
     readBoolPref(DISCORD_RPC_KEY, true)
   );
 
+  const isDesktopRounded = isDesktopWin && !isWindowMaximized;
+
   useEffect(() => {
     const unsubEnv = subscribeDesktopWindowEnvironment(setIsDesktopWin);
     const unsubMax = subscribeWindowState(setIsWindowMaximized);
@@ -189,6 +192,14 @@ function AppContent({
       unsubMax();
     };
   }, []);
+
+  useEffect(() => {
+    const shouldClipTransparent = isDesktopRounded && detectDesktopRuntime() !== 'browser';
+    document.documentElement.classList.toggle('desktop-rounded', shouldClipTransparent);
+    return () => {
+      document.documentElement.classList.remove('desktop-rounded');
+    };
+  }, [isDesktopRounded]);
 
   useEffect(() => {
     try {
@@ -769,7 +780,9 @@ function AppContent({
   return (
     <div
       className={`relative flex h-dvh w-full flex-col overflow-hidden text-zinc-900 dark:text-white select-none transition-colors duration-500 ${
-        isDesktopWin && !isWindowMaximized ? 'rounded-2xl overflow-hidden border border-white/[0.08]' : ''
+        isDesktopRounded
+          ? 'rounded-2xl overflow-hidden border border-zinc-900/12 dark:border-white/[0.12] shadow-[0_12px_40px_rgba(0,0,0,0.45)]'
+          : ''
       } ${
         batterySaver && isDark ? 'bg-black' : 'bg-[#f5f6f8] dark:bg-[#09090c]'
       } ${animationLevel === 'minimal' || isMvPlaying ? 'motion-minimal' : ''}`}

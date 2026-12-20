@@ -110,8 +110,12 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
     setIsLoading(true);
     try {
       let backendOk = false;
+      let serverErrorDetail = '';
+      const hasElectronBridge =
+        typeof window !== 'undefined' &&
+        Boolean((window as Window & { heavenDesktop?: unknown }).heavenDesktop);
 
-      if (isLocalExpressOrigin()) {
+      if (isLocalExpressOrigin() || hasElectronBridge) {
         try {
           const res = await fetch(apiUrl('/api/import-playlist'), {
             method: 'POST',
@@ -122,25 +126,30 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
               name: customName.trim() || undefined,
               lang,
             }),
-            signal: AbortSignal.timeout(9000),
+            signal: AbortSignal.timeout(25000),
           });
-          if (res.ok) {
-            const ct = res.headers.get('content-type') || '';
-            if (ct.includes('application/json')) {
-              const data = await res.json();
-              if (data?.tracks?.length) {
-                backendOk = true;
-                setPreview({
-                  name: data.name || (lang === 'en' ? 'Imported Playlist' : 'เพลย์ลิสต์นำเข้า'),
-                  sourceLabel: data.sourceLabel || 'Playlist',
-                  tracks: data.tracks,
-                });
-                setCustomName(data.name || customName);
-              }
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const data = (await res.json().catch(() => null)) as {
+              name?: string;
+              sourceLabel?: string;
+              tracks?: TrackItem[];
+              error?: string;
+            } | null;
+            if (res.ok && data?.tracks?.length) {
+              backendOk = true;
+              setPreview({
+                name: data.name || (lang === 'en' ? 'Imported Playlist' : 'เพลย์ลิสต์นำเข้า'),
+                sourceLabel: data.sourceLabel || 'Playlist',
+                tracks: data.tracks,
+              });
+              setCustomName(data.name || customName);
+            } else if (data?.error) {
+              serverErrorDetail = String(data.error);
             }
           }
         } catch {
-          // Silently fall back to client-side extractor & public CORS proxy
+          // Fall back to client-side extractor & public CORS proxy
         }
       }
 
@@ -157,9 +166,10 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
           return;
         }
         setErrorMsg(
-          lang === 'en'
-            ? 'No tracks found from this link. Try pasting the track list text directly.'
-            : 'ไม่พบรายชื่อเพลงจากลิงก์นี้ ลองสลับไปวางข้อความรายชื่อเพลงแทนได้ครับ'
+          serverErrorDetail ||
+            (lang === 'en'
+              ? 'No tracks found from this link. Make sure the playlist is public, or try pasting the track list text directly.'
+              : 'ไม่พบรายชื่อเพลงจากลิงก์นี้ กรุณาตรวจสอบว่าเพลย์ลิสต์เป็นสาธารณะ หรือสลับไปวางข้อความรายชื่อเพลงแทนครับ')
         );
       }
     } finally {

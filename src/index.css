@@ -36,6 +36,17 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* Frameless Electron/desktop windowed mode: keep outer corners genuinely transparent so rounded shell & fixed modals show rounded edges */
+  html.desktop-rounded,
+  html.desktop-rounded body,
+  html.desktop-rounded #root {
+    background-color: transparent !important;
+  }
+
+  html.desktop-rounded body {
+    clip-path: inset(0 round 16px);
+  }
+
   /* Hide Windows / Browser system scrollbars globally while preserving smooth wheel/trackpad/touch scrolling */
   *,
   *::before,

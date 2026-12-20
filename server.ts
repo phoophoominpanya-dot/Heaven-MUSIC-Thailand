@@ -3631,6 +3631,12 @@ async function importFromYouTube(listId: string): Promise<{ name: string; source
         }) => {
           const title = cleanTrackTitle(v.title || 'Untitled');
           const artist = String(v.author || 'Unknown Artist').replace(/\s*-\s*Topic$/i, '').trim();
+          const rawThumb = String(v.videoThumbnails?.[0]?.url || '').trim();
+          const artwork = rawThumb.startsWith('http')
+            ? rawThumb
+            : rawThumb.startsWith('/')
+            ? `https://i.ytimg.com${rawThumb}`
+            : `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
           return {
             id: `piped:${v.videoId}`,
             videoId: v.videoId,
@@ -3638,7 +3644,7 @@ async function importFromYouTube(listId: string): Promise<{ name: string; source
             artist,
             album: data.title || 'YouTube Playlist',
             duration: Math.max(0, Number(v.lengthSeconds) || 0),
-            artwork: v.videoThumbnails?.[0]?.url || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+            artwork,
             source: 'piped',
             fallbackQuery: `${artist} ${title}`,
           };
@@ -3748,14 +3754,15 @@ async function importFromSpotify(rawUrl: string): Promise<{ name: string; source
         for (const item of rawList) {
           if (tracks.length >= MAX_IMPORT_TRACKS) break;
           const trackObj = item.track || item;
-          const title = trackObj.title || trackObj.name;
+          const title = String(trackObj.title || trackObj.name).replace(/\s+/g, ' ').trim();
           if (!title) continue;
-          const artist =
+          const rawArtist =
             trackObj.subtitle ||
             (Array.isArray(trackObj.artists)
               ? trackObj.artists.map((a: { name?: string }) => a.name).filter(Boolean).join(', ')
               : '') ||
             'Unknown Artist';
+          const artist = String(rawArtist).replace(/\s+/g, ' ').trim() || 'Unknown Artist';
           const dur = parseDurationValue(trackObj.duration ?? trackObj.duration_ms);
           tracks.push(
             makeResolveTrack({
@@ -4301,17 +4308,56 @@ async function startServer() {
     next();
   });
 
-  const pendingOAuthStates = new Map<string, { nonceHash: string; expiresAt: number; appCallback?: boolean }>();
-  const userSessions = new Map<string, { accessToken: string; user: any; expiresAt: number }>();
+  const oauthGlobal = globalThis as typeof globalThis & {
+    __heavenPendingOAuthStates?: Map<string, { nonceHash: string; expiresAt: number; appCallback?: boolean }>;
+    __heavenUserSessions?: Map<string, { accessToken: string; user: any; expiresAt: number }>;
+  };
+  const pendingOAuthStates = (oauthGlobal.__heavenPendingOAuthStates ??= new Map());
+  const userSessions = (oauthGlobal.__heavenUserSessions ??= new Map());
+
+  const MAX_OAUTH_STATES = 1000;
+  const MAX_OAUTH_SESSIONS = 5000;
+  const STATE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+  const SESSION_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  function pruneBoundedMap<V extends { expiresAt: number }>(map: Map<string, V>, maxEntries: number): void {
+    const now = Date.now();
+    for (const [key, entry] of map.entries()) {
+      if (entry.expiresAt <= now) map.delete(key);
+    }
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (!oldestKey) break;
+      map.delete(oldestKey);
+    }
+  }
 
   function sha256Hex(val: string): string {
     return crypto.createHash('sha256').update(val, 'utf8').digest('hex');
   }
 
+  function isDiscordOAuthConfigured(): boolean {
+    return Boolean(process.env.DISCORD_CLIENT_ID?.trim() && process.env.DISCORD_CLIENT_SECRET?.trim());
+  }
+
   app.get('/api/auth/url', (req: Request, res: Response) => {
-    const clientId = process.env.DISCORD_CLIENT_ID;
-    if (!clientId) {
-      return res.status(500).json({ error: 'DISCORD_CLIENT_ID is not configured in Settings > Secrets.' });
+    const clientId = process.env.DISCORD_CLIENT_ID?.trim();
+    const clientSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      return res.status(500).json({
+        missingConfig: true,
+        error: 'DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET are not configured in Settings > Secrets.',
+      });
     }
     const isAppClient = req.query.client === 'app';
     const origin = resolveRequestOrigin(req);
@@ -4319,6 +4365,7 @@ async function startServer() {
     const state = crypto.randomBytes(32).toString('hex');
     const nonce = crypto.randomBytes(32).toString('hex');
 
+    pruneBoundedMap(pendingOAuthStates, MAX_OAUTH_STATES);
     pendingOAuthStates.set(state, {
       nonceHash: sha256Hex(nonce),
       expiresAt: Date.now() + 10 * 60 * 1000,
@@ -4326,10 +4373,7 @@ async function startServer() {
     });
 
     res.cookie('oauth_state_nonce', nonce, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      path: '/auth/callback',
+      ...STATE_COOKIE_OPTIONS,
       maxAge: 600000,
     });
 
@@ -4350,7 +4394,7 @@ async function startServer() {
     const error = typeof req.query.error === 'string' ? req.query.error : '';
     const cookieNonce = req.cookies?.oauth_state_nonce;
 
-    res.clearCookie('oauth_state_nonce', { path: '/auth/callback' });
+    res.clearCookie('oauth_state_nonce', STATE_COOKIE_OPTIONS);
 
     const escapeHtml = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -4406,8 +4450,11 @@ async function startServer() {
       }
     }
 
-    const clientId = process.env.DISCORD_CLIENT_ID;
-    const clientSecret = process.env.DISCORD_CLIENT_SECRET;
+    const clientId = process.env.DISCORD_CLIENT_ID?.trim();
+    const clientSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      return res.status(500).type('html').send(renderHtml(false, 'Discord OAuth credentials are not configured', { appCallback: isAppCallback }));
+    }
     const origin = resolveRequestOrigin(req);
     const redirectUri = `${origin}/auth/callback`;
 
@@ -4416,8 +4463,8 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          client_id: clientId || '',
-          client_secret: clientSecret || '',
+          client_id: clientId,
+          client_secret: clientSecret,
           grant_type: 'authorization_code',
           code,
           redirect_uri: redirectUri,
@@ -4437,6 +4484,7 @@ async function startServer() {
       }
 
       const sessionId = crypto.randomBytes(32).toString('hex');
+      pruneBoundedMap(userSessions, MAX_OAUTH_SESSIONS);
       userSessions.set(sessionId, {
         accessToken: tokenData.access_token,
         user: userData,
@@ -4444,10 +4492,7 @@ async function startServer() {
       });
 
       res.cookie('oauth_session', sessionId, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        path: '/',
+        ...SESSION_COOKIE_OPTIONS,
         maxAge: 7 * 24 * 60 * 60 * 1000,
       });
 
@@ -4464,14 +4509,15 @@ async function startServer() {
   });
 
   app.get('/api/auth/status', (req: Request, res: Response) => {
+    const configured = isDiscordOAuthConfigured();
     const sessionId = req.cookies?.oauth_session;
-    if (!sessionId) return res.json({ connected: false });
+    if (!sessionId) return res.json({ connected: false, configured });
     const session = userSessions.get(sessionId);
     if (!session || session.expiresAt <= Date.now()) {
       if (sessionId) userSessions.delete(sessionId);
-      return res.json({ connected: false });
+      return res.json({ connected: false, configured });
     }
-    res.json({ connected: true, user: session.user });
+    res.json({ connected: true, configured, user: session.user });
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
@@ -4480,7 +4526,7 @@ async function startServer() {
     }
     const sessionId = req.cookies?.oauth_session;
     if (sessionId) userSessions.delete(sessionId);
-    res.clearCookie('oauth_session', { path: '/' });
+    res.clearCookie('oauth_session', SESSION_COOKIE_OPTIONS);
     res.json({ ok: true });
   });
 

@@ -152,7 +152,12 @@ export function installPackagedApiBridge(): void {
     // 2. Otherwise (standalone static packaged build with no Express backend),
     //    try the embedded Electron local proxy first if present, else use live upstream APIs.
     const win = window as Window & { heavenDesktop?: unknown };
-    if (win.heavenDesktop && (apiPath.startsWith('/api/artwork') || apiPath.startsWith('/api/audio-proxy'))) {
+    if (
+      win.heavenDesktop &&
+      (apiPath.startsWith('/api/artwork') ||
+        apiPath.startsWith('/api/audio-proxy') ||
+        apiPath.startsWith('/api/import-playlist'))
+    ) {
       return nativeFetch(apiPath, init);
     }
 

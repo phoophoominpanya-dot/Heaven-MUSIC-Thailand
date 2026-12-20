@@ -19,6 +19,7 @@ import type { CloudUserInfo } from '../../hooks/useLibrary';
 import { useI18n } from '../../i18n/useTranslation';
 import type { CloudDeviceSession, FirebaseAppletConfig } from '../../lib/firebase';
 import type { UserAccountProfile } from '../../types/music';
+import { apiUrl } from '../../utils/apiBase';
 import {
   detectAuthPlatform,
   isPackagedAuthRuntime,
@@ -180,6 +181,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const authPlatform = detectAuthPlatform();
   const isPackaged = isPackagedAuthRuntime();
   const [discordConnected, setDiscordConnected] = useState(false);
+  const [discordOAuthConfigured, setDiscordOAuthConfigured] = useState<boolean | null>(null);
   const [localDiscord, setLocalDiscord] = useState<LocalDiscordAccount | null>(() => loadLocalDiscordAccount());
   const [connectingDiscord, setConnectingDiscord] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -187,6 +189,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [showQuickConnect, setShowQuickConnect] = useState(() => isPackagedAuthRuntime());
   const [quickDiscordId, setQuickDiscordId] = useState('');
   const [quickDiscordName, setQuickDiscordName] = useState('');
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -213,15 +216,19 @@ export const AccountView: React.FC<AccountViewProps> = ({
       setDiscordConnected(true);
     }
 
-    fetch('/api/auth/status', { credentials: 'include' })
+    fetch(apiUrl('/api/auth/status'), { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
+        if (typeof data?.configured === 'boolean') {
+          setDiscordOAuthConfigured(data.configured);
+        }
         if (data?.connected) setDiscordConnected(true);
       })
       .catch(() => {});
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         stopPolling();
         popupRef.current = null;
@@ -286,10 +293,18 @@ export const AccountView: React.FC<AccountViewProps> = ({
     setAuthInfoNotice(null);
     setConnectingDiscord(true);
     try {
-      const endpoint = isPackaged ? '/api/auth/url?client=app' : '/api/auth/url';
+      const endpoint = isPackaged ? apiUrl('/api/auth/url?client=app') : apiUrl('/api/auth/url');
       const res = await fetch(endpoint, { credentials: 'include' });
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        const errBody = (await res.json().catch(() => null)) as { error?: string; missingConfig?: boolean } | null;
+        if (errBody?.missingConfig) {
+          setDiscordOAuthConfigured(false);
+          throw new Error(
+            lang === 'en'
+              ? 'Discord OAuth is not configured yet (DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET missing in server secrets). You can use Quick Connect / Local Account below right now.'
+              : 'ยังไม่ได้ตั้งค่า Discord OAuth (DISCORD_CLIENT_ID และ DISCORD_CLIENT_SECRET) ในระบบหลังบ้าน — ใช้งานเชื่อมต่อด่วน / บัญชีในเครื่องด้านล่างได้ทันที'
+          );
+        }
         throw new Error(errBody?.error || `Discord OAuth request failed (HTTP ${res.status})`);
       }
       const { url } = (await res.json()) as { url: string };
@@ -332,9 +347,10 @@ export const AccountView: React.FC<AccountViewProps> = ({
         popupRef.current = null;
         setConnectingDiscord(false);
         try {
-          const statusRes = await fetch('/api/auth/status', { credentials: 'include' });
+          const statusRes = await fetch(apiUrl('/api/auth/status'), { credentials: 'include' });
           if (statusRes.ok) {
-            const data = (await statusRes.json()) as { connected: boolean };
+            const data = (await statusRes.json()) as { connected: boolean; configured?: boolean };
+            if (typeof data.configured === 'boolean') setDiscordOAuthConfigured(data.configured);
             if (data.connected) setDiscordConnected(true);
           }
         } catch {
@@ -353,7 +369,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
     setLocalDiscord(null);
     setAuthInfoNotice(null);
     try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      await fetch(apiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' });
     } catch {
       // ignore
     }
@@ -608,8 +624,43 @@ export const AccountView: React.FC<AccountViewProps> = ({
         )}
 
         {combinedAuthError && (
-          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-600 dark:text-rose-300">
-            {combinedAuthError}
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-600 dark:text-rose-300 space-y-2">
+            <p>{combinedAuthError}</p>
+            {/authorized domains|auth\/unauthorized-domain/i.test(combinedAuthError) && typeof window !== 'undefined' && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(window.location.hostname).catch(() => {});
+                    setCopiedDomain(true);
+                    window.setTimeout(() => setCopiedDomain(false), 1800);
+                  }}
+                  className="inline-flex h-7 items-center rounded-full border border-rose-400/40 bg-rose-500/10 px-3 text-[11px] font-semibold hover:bg-rose-500/20 transition-colors"
+                >
+                  {copiedDomain
+                    ? lang === 'en'
+                      ? 'Copied!'
+                      : 'คัดลอกแล้ว'
+                    : lang === 'en'
+                    ? `Copy "${window.location.hostname}"`
+                    : `คัดลอก "${window.location.hostname}"`}
+                </button>
+                {cloudConfigInfo.config.projectId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pid = encodeURIComponent(cloudConfigInfo.config.projectId);
+                      void openAuthInExternalBrowser(
+                        `https://console.firebase.google.com/project/${pid}/authentication/settings`
+                      );
+                    }}
+                    className="inline-flex h-7 items-center rounded-full border border-rose-400/40 bg-rose-500/10 px-3 text-[11px] font-semibold hover:bg-rose-500/20 transition-colors"
+                  >
+                    {lang === 'en' ? 'Open Firebase Console →' : 'เปิด Firebase Console →'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -670,6 +721,10 @@ export const AccountView: React.FC<AccountViewProps> = ({
                       : lang === 'en'
                       ? 'Active & Synced'
                       : 'เชื่อมต่อสถานะเรียบร้อย'
+                    : discordOAuthConfigured === false
+                    ? lang === 'en'
+                      ? 'OAuth keys missing · Use Quick Connect'
+                      : 'ยังไม่ได้ตั้งค่าคีย์ · ใช้เชื่อมต่อด่วน'
                     : isPackaged
                     ? `${authPlatform === 'electron' ? 'Desktop' : 'Android'} · Browser / Quick Connect`
                     : 'Discord OAuth'}

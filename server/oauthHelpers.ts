@@ -50,14 +50,21 @@ export function resolveRequestOrigin(req: Request): string {
 
 export function isAllowedRequestOrigin(req: Request): boolean {
   const origin = req.headers.origin;
-  if (!origin) return true; // Same-origin navigations or curl without Origin
+  if (!origin || typeof origin !== 'string') return false;
   try {
     const parsedOrigin = new URL(origin);
     const currentOrigin = resolveRequestOrigin(req);
     if (origin === currentOrigin) return true;
     const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host');
     if (host && parsedOrigin.host === host) return true;
-    if (parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1') return true;
+    const extraAllowed = (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    if (extraAllowed.includes(origin)) return true;
+    if (parsedOrigin.protocol === 'http:' && (parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1')) {
+      return true;
+    }
     return false;
   } catch {
     return false;
