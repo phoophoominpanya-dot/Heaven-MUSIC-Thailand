@@ -99,8 +99,13 @@ function formatFirebaseAuthError(err: unknown, lang: 'th' | 'en'): string {
   }
   if (raw.includes('auth/unsupported-origin') || raw.includes('auth/operation-not-supported-in-this-environment')) {
     return lang === 'en'
-      ? 'Google Sign-In popup is not supported on this runtime origin (e.g. file:// or restricted WebView). Open over HTTPS or use email/password sign-in.'
-      : 'หน้าต่างเข้าสู่ระบบ Google ไม่รองรับในสภาพแวดล้อมนี้ (เช่น file:// หรือ WebView บางรุ่น) กรุณาเปิดผ่าน HTTPS หรือใช้อีเมล/รหัสผ่านแทน';
+      ? 'Google Sign-In popup is restricted in this packaged app environment. Please use Email & Password Cloud Account below (syncs across Web, Windows, and Android).'
+      : 'หน้าต่าง Google Sign-In ถูกจำกัดในแอปเวอร์ชันแพ็กเกจ กรุณาใช้บัญชีอีเมลและรหัสผ่านด้านล่างแทน (ซิงก์ข้ามเครื่องได้ครบทั้งเว็บ Windows และ Android)';
+  }
+  if (/invalid.?request|disallowed_useragent|this request is invalid/i.test(raw)) {
+    return lang === 'en'
+      ? 'Google rejected the embedded OAuth request from this WebView. Please use Email & Password Cloud Account below or open over HTTPS.'
+      : 'Google ปฏิเสธคำขอเข้าสู่ระบบจาก WebView นี้ กรุณาใช้บัญชีอีเมลและรหัสผ่านด้านล่าง (ซิงก์ข้ามอุปกรณ์ได้เหมือนกันทุกอย่าง)';
   }
   if (raw.includes('auth/external-browser-opened')) {
     return lang === 'en'

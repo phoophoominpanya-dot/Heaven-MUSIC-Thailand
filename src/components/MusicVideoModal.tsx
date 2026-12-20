@@ -311,7 +311,7 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={video.title}
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/88 backdrop-blur-md p-3 sm:p-6"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/88 p-3 sm:p-6"
       onClick={() => {
         if (isQualityMenuOpen) setIsQualityMenuOpen(false);
         else onClose();
@@ -323,7 +323,7 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
           e.stopPropagation();
           if (isQualityMenuOpen) setIsQualityMenuOpen(false);
         }}
-        className="w-full max-w-5xl overflow-hidden rounded-3xl bg-[#0e0e14] border border-white/10 shadow-2xl"
+        className="w-full max-w-5xl overflow-hidden rounded-3xl bg-[#121215] border border-white/10 shadow-2xl"
       >
         {/* Top Title Strip */}
         <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/[0.08]">
@@ -439,7 +439,7 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
 
               {isBuffering && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-black/65 backdrop-blur-md text-white">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#121215] border border-white/10 text-white">
                     <Loader2 size={22} className="animate-spin" />
                   </div>
                 </div>
@@ -469,7 +469,7 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
                       ? 'Play video preview'
                       : 'เล่นตัวอย่างวิดีโอ'
                   }
-                  className="flex h-16 w-16 items-center justify-center rounded-full bg-white/20 backdrop-blur-md border border-white/25 text-white hover:bg-white/30 transition-transform active:scale-95"
+                  className="flex h-16 w-16 items-center justify-center rounded-full bg-[#121215] border border-white/20 text-white hover:bg-[#18181C] transition-transform active:scale-95"
                 >
                   {isPlaying ? (
                     <Pause size={26} className="fill-current" />
@@ -568,7 +568,7 @@ export const MusicVideoModal: React.FC<MusicVideoModalProps> = ({
                   </button>
 
                   {isQualityMenuOpen && (
-                    <div className="animate-popover-in absolute bottom-12 left-0 z-20 w-52 overflow-hidden rounded-2xl bg-[#1b1b24]/98 backdrop-blur-xl border border-white/14 p-1.5 shadow-2xl">
+                    <div className="animate-popover-in absolute bottom-12 left-0 z-20 w-52 overflow-hidden rounded-2xl bg-[#121215] border border-white/10 p-1.5 shadow-2xl">
                       <button
                         type="button"
                         onClick={() => handleSelectQuality('auto')}

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release Tag (e.g. v2.6.4)'
+        description: 'Release Tag (e.g. v2.6.5)'
         required: false
-        default: 'v2.6.4'
+        default: 'v2.6.5'
 
 permissions:
   contents: write
@@ -203,7 +203,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
           else
-            echo "tag=v2.6.4" >> $GITHUB_OUTPUT
+            echo "tag=v2.6.5" >> $GITHUB_OUTPUT
           fi
 
       - name: Create or Update GitHub Release
@@ -223,11 +223,11 @@ jobs:
             - 🤖 **Android (.apk)**: [HeavenMusic.apk](https://github.com/${{ github.repository }}/releases/download/${{ steps.vars.outputs.tag }}/HeavenMusic.apk)
 
             ### ✨ Highlights:
-            - Dual-Deck background playback with AutoMix crossfade & DSP
-            - Apple Music style viscous GPU synced lyrics
-            - Real-time lyrics translation & phonetic karaoke
-            - Native frameless titlebar with custom drag controls on Windows
-            - Offline audio cache & cross-device Google Cloud sync
+            - Blurred cover art atmospheric Now Playing backdrop & Obsidian Matte UI system
+            - Top-Edge & Left-Edge flush lyrics notches + floating corner action dock
+            - Dual-Deck background playback with AutoMix crossfade & Apple TTML word-sync lyrics
+            - Real-time Thai lyrics translation, phonetic karaoke & per-track sync offset
+            - Native frameless Windows desktop app with Discord Local RPC & cross-device Cloud Sync
           files: release-assets/*
           draft: false
           prerelease: false

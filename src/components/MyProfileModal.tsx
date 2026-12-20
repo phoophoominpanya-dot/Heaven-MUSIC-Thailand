@@ -202,7 +202,7 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md p-0 sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={lang === 'en' ? 'My Profile' : 'โปรไฟล์ของฉัน'}
@@ -210,7 +210,7 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-white/90 dark:bg-[#0e0e14]/92 backdrop-blur-2xl border border-zinc-200/80 dark:border-white/[0.12] shadow-2xl text-zinc-900 dark:text-white">
+      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 shadow-2xl text-zinc-900 dark:text-white">
         {/* Top segmented header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-zinc-200/70 dark:border-white/[0.08] shrink-0">
           <div className="flex items-center gap-1 p-1 rounded-xl bg-zinc-100/90 dark:bg-white/[0.06]">
@@ -278,7 +278,7 @@ export const MyProfileModal: React.FC<MyProfileModalProps> = ({
                       type="button"
                       onClick={() => bannerInputRef.current?.click()}
                       disabled={isUploadingImage}
-                      className="absolute right-4 top-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-black/60 backdrop-blur-md px-3.5 text-xs font-medium text-white border border-white/15 hover:bg-black/75 transition-colors"
+                      className="absolute right-4 top-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-[#121215] px-3.5 text-xs font-medium text-white border border-white/15 hover:bg-[#18181C] transition-colors"
                     >
                       <ImagePlus size={14} />
                       <span>{lang === 'en' ? 'Change Banner' : 'เปลี่ยนรูปปก'}</span>

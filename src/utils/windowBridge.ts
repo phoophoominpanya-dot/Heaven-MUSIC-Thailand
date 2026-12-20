@@ -1,5 +1,19 @@
 export type DesktopRuntime = 'electron' | 'webview2' | 'browser';
 
+export interface DiscordRpcActivityPayload {
+  title: string;
+  artist?: string;
+  album?: string;
+  isPlaying: boolean;
+  startTimestamp?: number;
+}
+
+export interface DiscordRpcStatus {
+  supported: boolean;
+  enabled: boolean;
+  connected: boolean;
+}
+
 interface HeavenDesktopApi {
   minimize?: () => Promise<void> | void;
   toggleMaximize?: () => Promise<boolean | void> | boolean | void;
@@ -8,6 +22,10 @@ interface HeavenDesktopApi {
   onMaximizedChange?: (cb: (maximized: boolean) => void) => (() => void) | void;
   openExternal?: (url: string) => Promise<boolean> | boolean | void;
   onDeepLink?: (cb: (url: string) => void) => (() => void) | void;
+  discordRpcGetStatus?: () => Promise<DiscordRpcStatus>;
+  discordRpcSetEnabled?: (enabled: boolean) => Promise<DiscordRpcStatus>;
+  discordRpcUpdateActivity?: (activity: DiscordRpcActivityPayload) => Promise<{ connected?: boolean }>;
+  discordRpcClearActivity?: () => Promise<{ connected?: boolean }>;
 }
 
 interface DesktopWindowGlobals {
@@ -217,4 +235,54 @@ export function subscribeWindowState(onMaximizedChange: (maximized: boolean) => 
   return () => {
     cleanups.forEach((fn) => fn());
   };
+}
+
+export async function getDiscordRpcStatus(): Promise<DiscordRpcStatus> {
+  const w = getWin();
+  const electron = w?.heavenDesktop || w?.electronAPI;
+  if (!electron?.discordRpcGetStatus) {
+    return { supported: false, enabled: false, connected: false };
+  }
+  try {
+    return await electron.discordRpcGetStatus();
+  } catch {
+    return { supported: true, enabled: false, connected: false };
+  }
+}
+
+export async function setDiscordRpcEnabled(enabled: boolean): Promise<DiscordRpcStatus> {
+  const w = getWin();
+  const electron = w?.heavenDesktop || w?.electronAPI;
+  if (!electron?.discordRpcSetEnabled) {
+    return { supported: false, enabled: false, connected: false };
+  }
+  try {
+    return await electron.discordRpcSetEnabled(enabled);
+  } catch {
+    return { supported: true, enabled, connected: false };
+  }
+}
+
+export async function updateDiscordRpcActivity(
+  activity: DiscordRpcActivityPayload
+): Promise<void> {
+  const w = getWin();
+  const electron = w?.heavenDesktop || w?.electronAPI;
+  if (!electron?.discordRpcUpdateActivity) return;
+  try {
+    await electron.discordRpcUpdateActivity(activity);
+  } catch {
+    // ignore RPC errors silently
+  }
+}
+
+export async function clearDiscordRpcActivity(): Promise<void> {
+  const w = getWin();
+  const electron = w?.heavenDesktop || w?.electronAPI;
+  if (!electron?.discordRpcClearActivity) return;
+  try {
+    await electron.discordRpcClearActivity();
+  } catch {
+    // ignore RPC errors silently
+  }
 }

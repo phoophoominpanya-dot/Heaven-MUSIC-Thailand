@@ -376,29 +376,52 @@ export async function signInWithGooglePopup(): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  // Normal web & hosted HTTPS origin: preserve existing popup flow
   const proto = typeof window !== 'undefined' ? window.location.protocol : 'https:';
-  if (!isPackagedAuthRuntime() && proto !== 'file:' && proto !== 'capacitor:' && proto !== 'ionic:') {
-    const cred = await signInWithPopup(services.auth, provider);
-    return cred.user;
-  }
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isCapacitorWebView =
+    proto === 'capacitor:' ||
+    proto === 'ionic:' ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()));
 
-  // Packaged Electron (file://) or Capacitor Android WebView:
-  // Google blocks popups on file://; prefer redirect or external system browser.
-  if (proto === 'http:' || proto === 'https:') {
+  // Web & Electron embedded HTTP server (`http://localhost:17841`):
+  // Electron strips `Electron/` from UA across popups so standard signInWithPopup works directly.
+  if (!isCapacitorWebView && (proto === 'https:' || (proto === 'http:' && (host === 'localhost' || host === '127.0.0.1')))) {
     try {
-      await signInWithRedirect(services.auth, provider);
-      return new Promise<User>(() => {});
-    } catch {
-      // fall through to external browser notice
+      const cred = await signInWithPopup(services.auth, provider);
+      return cred.user;
+    } catch (err) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        await signInWithRedirect(services.auth, provider);
+        return new Promise<User>(() => {});
+      }
+      throw err;
     }
   }
 
-  // Launch hosted auth page in external system browser (or custom scheme callback)
-  const fallbackUrl = 'https://heaven-music-2028.ai.studio/#/account';
-  await openAuthInExternalBrowser(fallbackUrl).catch(() => {});
+  // Capacitor Android WebView or custom file:// origin:
+  // Google blocks OAuth inside Android WebViews ("disallowed_useragent" / "This request is invalid").
+  const envPublicUrl = String(
+    (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_APP_URL || ''
+  ).trim();
+  const safeExternalUrl = /^https:\/\//i.test(envPublicUrl)
+    ? `${envPublicUrl.replace(/\/+$/, '')}/#/account`
+    : '';
+
+  if (safeExternalUrl) {
+    const opened = await openAuthInExternalBrowser(safeExternalUrl).catch(() => false);
+    if (opened) {
+      throw new Error(
+        'auth/external-browser-opened: Opened sign-in in your system browser. You can also continue with Email/Password or Local Account immediately.'
+      );
+    }
+  }
+
   throw new Error(
-    'auth/external-browser-opened: Opened sign-in in your system browser. You can also continue with Email/Password or Local Account immediately.'
+    isPackagedAuthRuntime()
+      ? 'auth/unsupported-origin: Google Sign-In in packaged Android/desktop WebView requires Email & Password Cloud Account below (works across all devices with zero domain restrictions).'
+      : 'auth/unsupported-origin: Sign-In is unavailable on this origin.'
   );
 }
 

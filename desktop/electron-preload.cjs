@@ -16,4 +16,8 @@ contextBridge.exposeInMainWorld('heavenDesktop', {
     ipcRenderer.on('auth:deep-link', handler);
     return () => ipcRenderer.removeListener('auth:deep-link', handler);
   },
+  discordRpcGetStatus: () => ipcRenderer.invoke('discord:get-status'),
+  discordRpcSetEnabled: (enabled) => ipcRenderer.invoke('discord:set-enabled', Boolean(enabled)),
+  discordRpcUpdateActivity: (activity) => ipcRenderer.invoke('discord:update-activity', activity),
+  discordRpcClearActivity: () => ipcRenderer.invoke('discord:clear-activity'),
 });

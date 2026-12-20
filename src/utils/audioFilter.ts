@@ -25,6 +25,7 @@ const STRICT_REJECT_RULES: RejectRule[] = [
   { id: 'live', originalPattern: /\blive\b|แสดงสด/i, candidatePattern: /\blive\b|แสดงสด/i },
   { id: 'karaoke', originalPattern: /\bkaraoke\b|คาราโอเกะ/i, candidatePattern: /\bkaraoke\b|คาราโอเกะ/i },
   { id: 'version_th', originalPattern: /เวอร์ชัน|เวอร์ชั่น/i, candidatePattern: /เวอร์ชัน|เวอร์ชั่น/i },
+  { id: 'one_hour', originalPattern: /\b(?:1|one|2|3|10)\s*h(?:ou)?rs?\b|\b60\s*min/i, candidatePattern: /\b(?:1|one|2|3|10)\s*h(?:ou)?rs?\b|\b60\s*min|\b1\s*ชม\./i },
 ];
 
 /**

@@ -1,7 +1,7 @@
 {
-  "version": "2.6.4",
+  "version": "2.6.5",
   "minSupported": "1.0.0",
-  "build": 261,
+  "build": 263,
   "releaseDate": "2026-12-19",
-  "notes": "Client-side album tracklists, Wikipedia artist bios, iTunes search/MV previews, Stations Made For You, and Electron/Android stability fixes"
+  "notes": "Blurred cover art backdrop, Obsidian Matte flat-line UI system, Top/Left-Edge lyrics notches, bottom-right floating dock, seamless top navbar, top-layer updater banner, and EXE/APK auth & playlist import compatibility"
 }

@@ -126,8 +126,8 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
       style={useSheet ? undefined : floatingStyle}
       className={
         useSheet
-          ? 'animate-popover-in w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-white/98 dark:bg-[#16161f]/98 backdrop-blur-2xl border-t sm:border border-zinc-200 dark:border-white/14 shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom,0px),14px)]'
-          : 'animate-popover-in rounded-2xl bg-white/98 dark:bg-[#16161f]/98 backdrop-blur-2xl border border-zinc-200 dark:border-white/14 shadow-2xl overflow-hidden max-h-[82dvh] flex flex-col'
+          ? 'animate-popover-in w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#121215] border-t sm:border border-zinc-200 dark:border-white/10 shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom,0px),14px)]'
+          : 'animate-popover-in rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 shadow-2xl overflow-hidden max-h-[82dvh] flex flex-col'
       }
     >
       {/* Header */}
@@ -380,7 +380,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
         e.preventDefault();
         onClose();
       }}
-      className={`fixed inset-0 z-[95] bg-black/55 backdrop-blur-[2px] ${
+      className={`fixed inset-0 z-[95] bg-black/65 ${
         useSheet ? 'flex items-end sm:items-center justify-center sm:p-4' : ''
       }`}
     >
@@ -506,11 +506,11 @@ export const ShareLyricsModal: React.FC<ShareLyricsModalProps> = ({ track, onClo
       aria-modal="true"
       aria-label={lang === 'en' ? 'Share Lyrics' : 'แชร์เนื้อเพลง'}
       onClick={onClose}
-      className="fixed inset-0 z-[98] flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
+      className="fixed inset-0 z-[98] flex items-center justify-center bg-black/75 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-popover-in w-full max-w-md overflow-hidden rounded-3xl bg-white dark:bg-[#15151d] border border-zinc-200 dark:border-white/14 shadow-2xl flex flex-col max-h-[86dvh]"
+        className="animate-popover-in w-full max-w-md overflow-hidden rounded-3xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 shadow-2xl flex flex-col max-h-[86dvh]"
       >
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-zinc-200 dark:border-white/[0.08]">
           <div className="flex items-center gap-2.5 min-w-0">

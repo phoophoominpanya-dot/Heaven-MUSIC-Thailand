@@ -389,3 +389,158 @@ export function fallbackTranslateLines(
     return '';
   });
 }
+
+export type LyricFontMode = 'auto' | 'modern' | 'bold' | 'serif';
+export type LyricFontPreset = 'modern' | 'bold' | 'serif';
+
+/**
+ * Resolves the Apple TTML lyrics typography preset from song genre & manual override.
+ * - Pop / Dance / Default -> Modern (Plus Jakarta Sans + Anuphan)
+ * - Hip-Hop / Rap / Rock / Trap -> Bold (Space Grotesk + Kanit)
+ * - R&B / Indie / Acoustic / Ballad -> Serif (Instrument Serif + Noto Serif Thai)
+ */
+export function resolveLyricFontPreset(
+  genre?: string,
+  mode: LyricFontMode = 'auto'
+): LyricFontPreset {
+  if (mode === 'modern' || mode === 'bold' || mode === 'serif') {
+    return mode;
+  }
+  const g = (genre || '').toLowerCase();
+  if (
+    /\b(hip[- ]?hop|rap|trap|drill|grime|rock|metal|punk|hardcore|emo|phonk|boom\s?bap|grunge)\b/i.test(
+      g
+    ) ||
+    /แร็พ|แร็ป|ฮิปฮอป|ร็อก|ร็อค|เมทัล/i.test(g)
+  ) {
+    return 'bold';
+  }
+  if (
+    /\b(r&b|rnb|soul|indie|acoustic|ballad|folk|jazz|blues|singer[- ]?songwriter|slow|chill|ambient|lo[- ]?fi|neo[- ]?soul|alternative)\b/i.test(
+      g
+    ) ||
+    /อาร์แอนด์บี|อินดี้|อะคูสติก|บัลลาด|โฟล์ก|แจ๊ส/i.test(g)
+  ) {
+    return 'serif';
+  }
+  return 'modern';
+}
+
+function normalizeForHeaderMatch(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9\u0e00-\u0e7f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function diceSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const bigrams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) || 0) + 1);
+  }
+  let matches = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const count = bigrams.get(bg) || 0;
+    if (count > 0) {
+      matches++;
+      bigrams.set(bg, count - 1);
+    }
+  }
+  return (2 * matches) / (a.length - 1 + (b.length - 1));
+}
+
+const CREDIT_LINE_PREFIX_RE =
+  /^\s*(?:\[(?:ti|ar|al|by|au|length|offset|re|ve)\s*:[^\]]*\]|(?:by|produced\s+by|written\s+by|lyrics\s+by|composed\s+by|arranged\s+by|vocal(?:s)?\s+by|mixed\s+by|mastered\s+by|performed\s+by|music\s+by|artist|title|album)\s*[:\-]?\s+|作詞|作曲|編曲|作词|编曲|演唱|คำร้อง|ทำนอง|เรียบเรียง|ศิลปิน)/i;
+
+/**
+ * Strips leading title / artist / credit header lines from the first 1-3 lines
+ * when they appear within the first 0-10 seconds of the track.
+ */
+export function stripLyricsMetadataHeader<
+  T extends { text: string; start: number; isInstrumental?: boolean }
+>(lines: T[], title?: string, artist?: string): T[] {
+  if (!Array.isArray(lines) || lines.length === 0) return lines;
+
+  const normTitle = normalizeForHeaderMatch(title || '');
+  const normArtist = normalizeForHeaderMatch(artist || '');
+  const artistParts = (artist || '')
+    .split(/[,&x×]|\b(?:feat\.?|ft\.?|with)\b/i)
+    .map((p) => normalizeForHeaderMatch(p))
+    .filter((p) => p.length >= 2);
+  const combinedTA = normTitle && normArtist ? `${normTitle} ${normArtist}` : '';
+  const combinedAT = normTitle && normArtist ? `${normArtist} ${normTitle}` : '';
+
+  const isMetadataLine = (text: string): boolean => {
+    const raw = (text || '').trim();
+    if (!raw) return false;
+    if (CREDIT_LINE_PREFIX_RE.test(raw)) return true;
+
+    const norm = normalizeForHeaderMatch(raw);
+    if (!norm) return false;
+
+    // Exact or near-match to title, artist, or "title - artist" / "artist - title"
+    if (normTitle && (norm === normTitle || diceSimilarity(norm, normTitle) >= 0.84)) {
+      return true;
+    }
+    if (normArtist && (norm === normArtist || diceSimilarity(norm, normArtist) >= 0.84)) {
+      return true;
+    }
+    for (const part of artistParts) {
+      if (norm === part || (part.length >= 4 && diceSimilarity(norm, part) >= 0.88)) {
+        return true;
+      }
+    }
+    if (
+      combinedTA &&
+      (norm === combinedTA ||
+        norm === combinedAT ||
+        diceSimilarity(norm, combinedTA) >= 0.78 ||
+        diceSimilarity(norm, combinedAT) >= 0.78)
+    ) {
+      return true;
+    }
+
+    // Pattern like "Title - Artist" where both normalized title & primary artist appear
+    if (
+      raw.includes('-') ||
+      raw.includes('–') ||
+      raw.includes('—') ||
+      raw.includes('|') ||
+      raw.includes('·')
+    ) {
+      const hasTitle = Boolean(normTitle && norm.includes(normTitle));
+      const hasArtist = Boolean(
+        (normArtist && norm.includes(normArtist)) ||
+          artistParts.some((p) => p.length >= 3 && norm.includes(p))
+      );
+      if (hasTitle && hasArtist) return true;
+    }
+
+    return false;
+  };
+
+  let inspected = 0;
+  let dropCount = 0;
+  for (let i = 0; i < lines.length && inspected < 3; i++) {
+    const line = lines[i];
+    if (line.isInstrumental) continue;
+    inspected++;
+    const startSec = Number.isFinite(line.start) ? line.start : 0;
+    if (startSec > 10) break;
+    if (isMetadataLine(line.text)) {
+      dropCount = i + 1;
+    } else {
+      break;
+    }
+  }
+
+  return dropCount > 0 ? lines.slice(dropCount) : lines;
+}
+

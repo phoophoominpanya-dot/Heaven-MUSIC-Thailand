@@ -3,8 +3,9 @@
 
 @layer base {
   :root {
-    --font-display: 'Google Sans', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-body: 'Google Sans', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Syne', 'Unbounded', 'Anuphan', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display-wide: 'Unbounded', 'Syne', 'Anuphan', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Plus Jakarta Sans', 'Anuphan', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --heaven-accent: #f43f5e;
     --heaven-accent-light: #fb7185;
@@ -54,6 +55,24 @@
   font-family: var(--font-display);
 }
 
+.font-display-wide {
+  font-family: var(--font-display-wide);
+}
+
+.lyric-font-modern {
+  font-family: 'Plus Jakarta Sans', 'Anuphan', sans-serif;
+}
+
+.lyric-font-bold {
+  font-family: 'Space Grotesk', 'Kanit', sans-serif;
+}
+
+.lyric-font-serif {
+  font-family: 'Instrument Serif', 'Noto Serif Thai', serif;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -83,7 +102,24 @@
   contain-intrinsic-size: 0 64px;
 }
 
-/* Sleek Apple Music style range sliders */
+/* Sleek Apple Music style range sliders — zero browser blue outline */
+input[type='range'].apple-slider,
+input[type='range'].apple-volume-slider,
+[role='slider'] {
+  outline: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input[type='range'].apple-slider:focus,
+input[type='range'].apple-slider:focus-visible,
+input[type='range'].apple-volume-slider:focus,
+input[type='range'].apple-volume-slider:focus-visible,
+[role='slider']:focus,
+[role='slider']:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 input[type='range'].apple-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -92,54 +128,74 @@ input[type='range'].apple-slider {
 }
 
 input[type='range'].apple-slider::-webkit-slider-runnable-track {
-  height: 6px;
+  height: 4px;
   border-radius: 9999px;
+}
+
+input[type='range'].apple-slider:hover::-webkit-slider-runnable-track {
+  height: 6px;
 }
 
 input[type='range'].apple-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  height: 15px;
-  width: 15px;
+  height: 12px;
+  width: 12px;
   border-radius: 9999px;
   background: #ffffff;
-  margin-top: -4.5px;
+  margin-top: -4px;
   opacity: 0;
   transform: scale(0);
-  transition: opacity 0.15s ease, transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.15s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.16s ease;
+}
+
+input[type='range'].apple-slider:hover::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
 }
 
 input[type='range'].apple-slider:active::-webkit-slider-thumb {
   opacity: 1;
-  transform: scale(1.1);
-  box-shadow: 0 0 0 2px var(--heaven-accent-light, #fb7185), 0 0 14px var(--heaven-accent, #f43f5e);
+  transform: scale(1.25);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.72), 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 /* Minimal hairline volume slider */
 input[type='range'].apple-volume-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 5px;
+  height: 4px;
   border-radius: 9999px;
   cursor: pointer;
+}
+
+input[type='range'].apple-volume-slider:hover {
+  height: 6px;
 }
 
 input[type='range'].apple-volume-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  height: 14px;
-  width: 14px;
+  height: 12px;
+  width: 12px;
   border-radius: 9999px;
   background: #ffffff;
   opacity: 0;
   transform: scale(0);
-  transition: opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.16s ease;
+}
+
+input[type='range'].apple-volume-slider:hover::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
 }
 
 input[type='range'].apple-volume-slider:active::-webkit-slider-thumb {
   opacity: 1;
-  transform: scale(1.1);
-  box-shadow: 0 0 0 2px var(--heaven-accent-light, #fb7185), 0 0 12px var(--heaven-accent, #f43f5e);
+  transform: scale(1.25);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.72), 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 /* Tactile GPU-only button press feedback */
@@ -259,6 +315,96 @@ input[type='range'].apple-volume-slider:active::-webkit-slider-thumb {
 
 .ambient-drift-mesh {
   animation: ambientDriftMesh 26s ease-in-out infinite;
+}
+
+/* 4-Layer Fluid Orbital & Morphing Mesh Blobs (Apple Music / Kawarp Shader style, 60fps GPU) */
+@keyframes orbitalBlob1 {
+  0% {
+    transform: translate3d(-10%, -8%, 0) rotate(0deg) scale(1, 1.05);
+  }
+  25% {
+    transform: translate3d(28%, 14%, 0) rotate(85deg) scale(1.22, 0.92);
+  }
+  50% {
+    transform: translate3d(42%, 34%, 0) rotate(175deg) scale(0.95, 1.18);
+  }
+  75% {
+    transform: translate3d(6%, 24%, 0) rotate(265deg) scale(1.15, 0.96);
+  }
+  100% {
+    transform: translate3d(-10%, -8%, 0) rotate(360deg) scale(1, 1.05);
+  }
+}
+
+@keyframes orbitalBlob2 {
+  0% {
+    transform: translate3d(24%, -12%, 0) rotate(0deg) scale(1.1, 0.94);
+  }
+  30% {
+    transform: translate3d(-22%, 18%, 0) rotate(-110deg) scale(0.9, 1.24);
+  }
+  60% {
+    transform: translate3d(-12%, 44%, 0) rotate(-220deg) scale(1.2, 0.98);
+  }
+  85% {
+    transform: translate3d(32%, 22%, 0) rotate(-310deg) scale(0.98, 1.12);
+  }
+  100% {
+    transform: translate3d(24%, -12%, 0) rotate(-360deg) scale(1.1, 0.94);
+  }
+}
+
+@keyframes orbitalBlob3 {
+  0% {
+    transform: translate3d(-16%, 28%, 0) rotate(0deg) scale(0.96, 1.16);
+  }
+  35% {
+    transform: translate3d(26%, -18%, 0) rotate(125deg) scale(1.24, 0.9);
+  }
+  68% {
+    transform: translate3d(48%, 16%, 0) rotate(245deg) scale(0.92, 1.2);
+  }
+  100% {
+    transform: translate3d(-16%, 28%, 0) rotate(360deg) scale(0.96, 1.16);
+  }
+}
+
+@keyframes orbitalBlob4 {
+  0% {
+    transform: translate3d(18%, 36%, 0) rotate(0deg) scale(1.14, 0.92);
+  }
+  28% {
+    transform: translate3d(-28%, 2%, 0) rotate(-95deg) scale(0.94, 1.22);
+  }
+  58% {
+    transform: translate3d(-8%, -26%, 0) rotate(-205deg) scale(1.26, 0.95);
+  }
+  82% {
+    transform: translate3d(34%, -10%, 0) rotate(-295deg) scale(1.02, 1.14);
+  }
+  100% {
+    transform: translate3d(18%, 36%, 0) rotate(-360deg) scale(1.14, 0.92);
+  }
+}
+
+.orbital-blob-1 {
+  will-change: transform;
+  animation: orbitalBlob1 14s ease-in-out infinite;
+}
+
+.orbital-blob-2 {
+  will-change: transform;
+  animation: orbitalBlob2 18s ease-in-out infinite;
+}
+
+.orbital-blob-3 {
+  will-change: transform;
+  animation: orbitalBlob3 22s ease-in-out infinite;
+}
+
+.orbital-blob-4 {
+  will-change: transform;
+  animation: orbitalBlob4 26s ease-in-out infinite;
 }
 
 /* Natural 3D camera sway for living animated album artwork */
@@ -452,6 +598,14 @@ input[type='range'].apple-volume-slider:active::-webkit-slider-thumb {
   .ambient-drift-a,
   .ambient-drift-b,
   .ambient-drift-mesh,
+  .orbital-blob-1,
+  .orbital-blob-2,
+  .orbital-blob-3,
+  .orbital-blob-4,
+  .cover-art-slow-zoom,
+  .cover-orb-1,
+  .cover-orb-2,
+  .cover-orb-3,
   .animate-album-sway,
   .lyric-word,
   .tactile-btn,
@@ -469,3 +623,70 @@ input[type='range'].apple-volume-slider:active::-webkit-slider-thumb {
     transform: none !important;
   }
 }
+
+/* Now Playing Dynamic Blurred Cover Art Slow Zoom & 3 GPU Floating Orbs */
+@keyframes coverArtSlowZoom {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.2);
+  }
+  50% {
+    transform: translate3d(-1.5%, 1%, 0) scale(1.35);
+  }
+}
+
+@keyframes coverOrbFloat1 {
+  0%, 100% {
+    transform: translate3d(-8%, -6%, 0);
+  }
+  33% {
+    transform: translate3d(38%, 12%, 0);
+  }
+  66% {
+    transform: translate3d(14%, 34%, 0);
+  }
+}
+
+@keyframes coverOrbFloat2 {
+  0%, 100% {
+    transform: translate3d(36%, 4%, 0);
+  }
+  35% {
+    transform: translate3d(-10%, 30%, 0);
+  }
+  70% {
+    transform: translate3d(22%, -8%, 0);
+  }
+}
+
+@keyframes coverOrbFloat3 {
+  0%, 100% {
+    transform: translate3d(10%, 36%, 0);
+  }
+  40% {
+    transform: translate3d(-16%, -6%, 0);
+  }
+  75% {
+    transform: translate3d(32%, 18%, 0);
+  }
+}
+
+.cover-art-slow-zoom {
+  will-change: transform;
+  animation: coverArtSlowZoom 20s ease-in-out infinite;
+}
+
+.cover-orb-1 {
+  will-change: transform;
+  animation: coverOrbFloat1 24s ease-in-out infinite;
+}
+
+.cover-orb-2 {
+  will-change: transform;
+  animation: coverOrbFloat2 28s ease-in-out infinite;
+}
+
+.cover-orb-3 {
+  will-change: transform;
+  animation: coverOrbFloat3 32s ease-in-out infinite;
+}
+

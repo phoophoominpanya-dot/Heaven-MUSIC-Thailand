@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n/useTranslation';
 import type { TrackItem } from '../types/music';
+import { apiUrl, isLocalExpressOrigin } from '../utils/apiBase';
+import { importPlaylistClient } from '../utils/clientPlaylistImport';
 import { ArtworkImage } from './ArtworkImage';
 
 interface ImportPlaylistModalProps {
@@ -107,35 +109,59 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
 
     setIsLoading(true);
     try {
-      const res = await fetch('/api/import-playlist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let backendOk = false;
+
+      if (isLocalExpressOrigin()) {
+        try {
+          const res = await fetch(apiUrl('/api/import-playlist'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: mode === 'url' ? urlInput.trim() : undefined,
+              text: mode === 'text' ? textInput : undefined,
+              name: customName.trim() || undefined,
+              lang,
+            }),
+            signal: AbortSignal.timeout(9000),
+          });
+          if (res.ok) {
+            const ct = res.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+              const data = await res.json();
+              if (data?.tracks?.length) {
+                backendOk = true;
+                setPreview({
+                  name: data.name || (lang === 'en' ? 'Imported Playlist' : 'เพลย์ลิสต์นำเข้า'),
+                  sourceLabel: data.sourceLabel || 'Playlist',
+                  tracks: data.tracks,
+                });
+                setCustomName(data.name || customName);
+              }
+            }
+          }
+        } catch {
+          // Silently fall back to client-side extractor & public CORS proxy
+        }
+      }
+
+      if (!backendOk) {
+        const parsed = await importPlaylistClient({
           url: mode === 'url' ? urlInput.trim() : undefined,
           text: mode === 'text' ? textInput : undefined,
           name: customName.trim() || undefined,
           lang,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+        });
+        if (parsed && parsed.tracks.length > 0) {
+          setPreview(parsed);
+          setCustomName(parsed.name);
+          return;
+        }
         setErrorMsg(
-          data?.error || (lang === 'en' ? 'Failed to fetch playlist details' : 'ไม่สามารถดึงข้อมูลเพลย์ลิสต์ได้')
+          lang === 'en'
+            ? 'No tracks found from this link. Try pasting the track list text directly.'
+            : 'ไม่พบรายชื่อเพลงจากลิงก์นี้ ลองสลับไปวางข้อความรายชื่อเพลงแทนได้ครับ'
         );
-        return;
       }
-      setPreview({
-        name: data.name || (lang === 'en' ? 'Imported Playlist' : 'เพลย์ลิสต์นำเข้า'),
-        sourceLabel: data.sourceLabel || 'Playlist',
-        tracks: data.tracks || [],
-      });
-      setCustomName(data.name || customName);
-    } catch {
-      setErrorMsg(
-        lang === 'en'
-          ? 'Could not connect to server. Please try again.'
-          : 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
-      );
     } finally {
       setIsLoading(false);
     }
@@ -155,11 +181,11 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={lang === 'en' ? 'Import Playlist' : 'นำเข้าเพลย์ลิสต์'}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       onClick={handleClose}
     >
       <div
-        className="flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/[0.12] bg-[#121218] text-white shadow-2xl"
+        className="flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#121215] text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -307,7 +333,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({
             </div>
 
             {errorMsg && (
-              <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+              <div className="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2.5 text-xs text-white/75">
                 {errorMsg}
               </div>
             )}

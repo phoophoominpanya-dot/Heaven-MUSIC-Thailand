@@ -88,12 +88,12 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={lang === 'en' ? 'Help Center' : 'ศูนย์ช่วยเหลือ Heaven Music'}
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg overflow-hidden rounded-3xl bg-white dark:bg-[#14141c] text-zinc-900 dark:text-white border border-zinc-200 dark:border-white/12 shadow-2xl"
+        className="w-full max-w-lg overflow-hidden rounded-3xl bg-white dark:bg-[#121215] text-zinc-900 dark:text-white border border-zinc-200 dark:border-white/10 shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-4 border-b border-zinc-200/80 dark:border-white/[0.08]">

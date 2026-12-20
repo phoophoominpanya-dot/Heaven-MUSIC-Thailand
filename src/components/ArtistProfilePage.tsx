@@ -35,6 +35,10 @@ import {
   setArtistVisualPref,
   setCachedAlbum,
 } from '../utils/mediaCache';
+import {
+  fetchRealArtistPhotoClient,
+  isLikelyRealArtistPhotoUrl,
+} from '../utils/clientArtist';
 import type {
   AlbumDetail,
   AlbumSummary,
@@ -83,6 +87,27 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function hexToRgbTriplet(hex: string): string {
+  const clean = (hex || '').trim().replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `${r}, ${g}, ${b}`;
+    }
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `${r}, ${g}, ${b}`;
+    }
+  }
+  return '10, 10, 12';
 }
 
 function getReleaseTypeText(category?: AlbumSummary['category']): string {
@@ -263,34 +288,25 @@ const ArtistStickyHeader: React.FC<ArtistStickyHeaderProps> = React.memo(
 
     return (
       <div
-        className={`sticky top-0 z-30 -mx-4 sm:-mx-6 lg:-mx-10 -mb-12 px-4 sm:px-6 lg:px-10 h-12 flex items-center justify-between gap-3 border-b will-change-[opacity] transition-opacity duration-150 ${
-          useDark ? 'border-white/[0.08]' : 'border-zinc-200/80'
-        } ${
+        className={`sticky top-16 sm:top-[68px] z-30 w-fit max-w-[90vw] mx-auto mt-2 -mb-14 px-4 py-2 rounded-full bg-[#121215] border border-white/10 shadow-2xl flex items-center justify-between gap-3 will-change-[opacity,transform] transition-all duration-200 ${
           visible
-            ? 'opacity-100 pointer-events-auto'
-            : 'opacity-0 pointer-events-none'
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 -translate-y-2 pointer-events-none'
         }`}
-        style={{
-          backgroundColor: useDark ? heroFadeBottomColor : 'rgba(245, 246, 248, 0.97)',
-        }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onBack}
             aria-label={backLabel}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-              useDark
-                ? 'bg-white/[0.1] text-white hover:bg-white/[0.18]'
-                : 'bg-zinc-200/80 text-zinc-900 hover:bg-zinc-300'
-            }`}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.12] text-white hover:bg-white/[0.22] transition-colors"
           >
-            <ArrowLeft size={16} />
+            <ArrowLeft size={15} />
           </button>
-          <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-white/20 bg-black/25">
+          <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-white/25 bg-black/30">
             <ArtworkImage src={heroArt} alt={profileName} priority className="h-full w-full" iconSize={14} />
           </span>
-          <span className={`truncate font-display text-sm sm:text-base font-bold ${useDark ? 'text-white' : 'text-zinc-900'}`}>
+          <span className="truncate font-display text-sm sm:text-base font-bold text-white">
             {profileName}
           </span>
           <VerifiedBadge size={14} title={verifiedLabel} />
@@ -300,10 +316,10 @@ const ArtistStickyHeader: React.FC<ArtistStickyHeaderProps> = React.memo(
           type="button"
           onClick={onPlayAll}
           aria-label={`${playLabel} ${profileName}`}
-          className="flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 shrink-0"
+          className="flex h-8 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 shrink-0"
           style={{ backgroundColor: accentHex }}
         >
-          <Play size={13} className="fill-current" />
+          <Play size={12} className="fill-current" />
           <span>{playLabel}</span>
         </button>
       </div>
@@ -610,7 +626,7 @@ const ArtistTopSongRow: React.FC<ArtistTopSongRowProps> = React.memo(
           {menuOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="animate-popover-in absolute right-0 top-11 z-30 w-48 overflow-hidden rounded-2xl bg-white/95 dark:bg-[#181820]/95 backdrop-blur-xl border border-zinc-200 dark:border-white/12 p-1.5 shadow-2xl text-zinc-900 dark:text-white"
+              className="animate-popover-in absolute right-0 top-11 z-30 w-48 overflow-hidden rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 p-1.5 shadow-2xl text-zinc-900 dark:text-white"
             >
               <button
                 type="button"
@@ -866,8 +882,45 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     return raw;
   }, [profile.bio, profile.name, lang]);
 
-  // Lock hero & avatar image identically to the artist's primary locked artwork
-  const heroArt = profile.artwork || profile.heroBackdrop;
+  // Always prefer an authentic high-resolution artist photo (never a solid color or album cover fallback)
+  const [realHeroPhoto, setRealHeroPhoto] = useState<{
+    artistKey: string;
+    url: string;
+    isWide: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const artistName = (profile.name || '').trim();
+    if (!artistName) return;
+    const candidate = profile.heroBackdrop || profile.artwork || '';
+    if (isLikelyRealArtistPhotoUrl(candidate)) return;
+
+    let cancelled = false;
+    fetchRealArtistPhotoClient(artistName)
+      .then((res) => {
+        if (cancelled || !res?.url) return;
+        setRealHeroPhoto({ artistKey: artistName.toLowerCase(), url: res.url, isWide: res.isWide });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.name, profile.heroBackdrop, profile.artwork]);
+
+  const activeRealHero =
+    realHeroPhoto && realHeroPhoto.artistKey === (profile.name || '').trim().toLowerCase()
+      ? realHeroPhoto
+      : null;
+
+  // Prefer verified real artist portrait; fall back to profile hero/artwork
+  const heroArt =
+    activeRealHero?.url ||
+    (isLikelyRealArtistPhotoUrl(profile.heroBackdrop) ? profile.heroBackdrop : '') ||
+    (isLikelyRealArtistPhotoUrl(profile.artwork) ? profile.artwork : '') ||
+    profile.heroBackdrop ||
+    profile.artwork ||
+    '';
 
   const availableVideoClips = useMemo(() => {
     const seenUrls = new Set<string>();
@@ -949,7 +1002,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     [syncMotionPlayback]
   );
 
-  const isHeroWide = Boolean(profile.heroIsWide || detectedHeroWide);
+  const isHeroWide = Boolean(activeRealHero?.isWide || profile.heroIsWide || detectedHeroWide);
   const handleHeroDimensions = useCallback((w: number, h: number) => {
     if (h > 0 && w / h >= 1.25) {
       setDetectedHeroWide(true);
@@ -967,6 +1020,8 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     [artistTheme.rgb, appIsDark, artistTheme.avgBrightness]
   );
   const useDark = adaptive.useDarkAtmosphere;
+  const fadeHex = useDark ? adaptive.heroFadeBottomColor : '#f5f6f8';
+  const fadeRgb = useMemo(() => hexToRgbTriplet(fadeHex), [fadeHex]);
 
   const handleBack = useCallback(() => {
     if (batterySaver) {
@@ -1037,8 +1092,8 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
       const p = sy / heroH;
 
       const translateY = Math.min(28, sy * 0.045).toFixed(1);
-      const scale = (1.03 - p * 0.015).toFixed(4);
-      const mediaOpacity = Math.max(0.76, 1 - p * 0.24).toFixed(3);
+      const scale = (1 + p * 0.02).toFixed(4);
+      const mediaOpacity = Math.max(0.84, 1 - p * 0.16).toFixed(3);
 
       mediaEl.style.transform = `translate3d(0, ${translateY}px, 0) scale(${scale})`;
       mediaEl.style.opacity = mediaOpacity;
@@ -1183,7 +1238,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     return (
       <div
         ref={rootRef}
-        className={`-mx-4 sm:-mx-6 lg:-mx-10 -mt-5 min-h-[calc(100dvh-70px)] px-4 sm:px-6 lg:px-10 pt-5 pb-24 md:pb-16 space-y-6 ${
+        className={`-mx-4 sm:-mx-6 lg:-mx-10 mt-0 min-h-[calc(100dvh)] px-4 sm:px-6 lg:px-10 pt-16 sm:pt-[76px] pb-24 md:pb-16 space-y-6 ${
           useDark ? 'text-white' : 'text-zinc-900'
         } ${!batterySaver ? 'animate-view-expand' : ''}`}
         style={{
@@ -1281,7 +1336,13 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
     );
   }
 
-  const displayedTopSongs = showAllTopSongs ? safeTracks : safeTracks.slice(0, 8);
+  const displayedTopSongs = showAllTopSongs ? safeTracks : safeTracks.slice(0, 12);
+  const topSongColumns: TrackItem[][] = [];
+  if (!showAllTopSongs) {
+    for (let i = 0; i < displayedTopSongs.length; i += 3) {
+      topSongColumns.push(displayedTopSongs.slice(i, i + 3));
+    }
+  }
 
   return (
     <div
@@ -1291,12 +1352,11 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
       onAnimationEnd={(e) => {
         if (e.target === e.currentTarget) setHasEntered(true);
       }}
-      className={`-mx-4 sm:-mx-6 lg:-mx-10 -mt-5 min-h-[calc(100dvh-70px)] px-4 sm:px-6 lg:px-10 pb-24 md:pb-16 ${
+      className={`relative flow-root -mx-4 sm:-mx-6 lg:-mx-10 mt-0 min-h-[calc(100dvh)] px-4 sm:px-6 lg:px-10 pb-28 md:pb-20 ${
         useDark ? 'text-white' : 'text-zinc-900'
       } ${isExiting ? 'animate-page-exit' : !batterySaver && !hasEntered ? 'animate-page-expand' : ''}`}
       style={{
-        backgroundColor: useDark ? '#09090c' : '#f5f6f8',
-        backgroundImage: adaptive.pageBackgroundCss,
+        backgroundColor: fadeHex,
       }}
     >
       {/* Compact Sticky Mini-Nav Bar (isolated state so scrolling past Hero never re-renders album carousels) */}
@@ -1306,7 +1366,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
         profileName={profile.name}
         heroArt={heroArt}
         useDark={useDark}
-        heroFadeBottomColor={adaptive.heroFadeBottomColor}
+        heroFadeBottomColor={fadeHex}
         accentHex={adaptive.accentHex}
         verifiedLabel={t('verifiedArtist')}
         backLabel={t('backToArtists')}
@@ -1317,128 +1377,91 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
         onStickyVisibilityChange={handleStickyVisibilityChange}
       />
 
-      {/* ================= 1. APPLE-MUSIC-STYLE WIDESCREEN EDITORIAL HERO (1.2x) ================= */}
+      {/* ================= 1. TALL FULL-BLEED CRISP ARTIST HERO BACKDROP (NO BLUR, SEAMLESS NATURAL FADE) ================= */}
       <div
-        ref={heroWrapRef}
         data-testid="artist-hero-banner"
         data-wide-hero={isHeroWide ? 'true' : 'false'}
-        className="relative z-20 -mx-4 sm:-mx-6 lg:-mx-10 mt-0 h-[93vh] min-h-[696px] sm:h-[103vh] lg:h-[110vh] xl:h-[115vh] max-h-[1224px] flex flex-col justify-between overflow-hidden"
-        style={{ backgroundColor: adaptive.heroFadeBottomColor }}
+        className="pointer-events-none absolute top-0 inset-x-0 z-0 h-[92vh] min-h-[680px] max-h-[1120px] overflow-hidden"
+        style={{ backgroundColor: fadeHex }}
       >
-        {/* Clipped Background Media & Gradient Scrims */}
-        <div className="pointer-events-none absolute inset-0 overflow-hidden">
-          {/* Static ambient backdrop kept OUTSIDE heroMediaRef so scrolling never re-composites a CSS blur layer */}
-          {!isHeroWide && (
-            <div className="absolute inset-0 overflow-hidden opacity-45" aria-hidden="true">
-              <ArtworkImage
-                src={heroArt}
-                alt=""
-                priority
-                className="h-full w-full scale-110 blur-xl brightness-75 saturate-110"
-                iconSize={56}
-              />
-            </div>
+        <div
+          ref={heroMediaRef}
+          className="absolute inset-0 will-change-[transform,opacity]"
+          style={{ transformOrigin: 'center top' }}
+        >
+          <ArtworkImage
+            src={heroArt}
+            alt={profile.name}
+            priority
+            onDimensions={handleHeroDimensions}
+            className="w-full h-full object-cover object-top"
+            iconSize={64}
+          />
+
+          {/* Optional Artist Motion Video Loop (direct .mp4 / .m4v from iTunes Music Video API) */}
+          {isMotionLoopActive && (
+            <video
+              ref={motionVideoRef}
+              key={motionVideoUrl}
+              src={motionVideoUrl}
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              onCanPlay={() => setMotionVideoReady(true)}
+              onPlaying={() => setMotionVideoReady(true)}
+              onError={() => {
+                setMotionVideoError(true);
+                setMotionVideoReady(false);
+              }}
+              className={`pointer-events-none absolute inset-0 w-full h-full object-cover object-top transition-opacity duration-500 ${
+                motionVideoReady ? 'opacity-100' : 'opacity-0'
+              }`}
+              aria-hidden="true"
+            />
           )}
-
-          <div
-            ref={heroMediaRef}
-            className="absolute -top-8 -bottom-4 inset-x-0 will-change-[transform,opacity]"
-            style={{ transformOrigin: 'center 25%' }}
-          >
-            {isHeroWide ? (
-              /* True Widescreen Editorial Banner */
-              <ArtworkImage
-                src={heroArt}
-                alt={profile.name}
-                priority
-                onDimensions={handleHeroDimensions}
-                className="h-full w-full object-cover object-[50%_26%]"
-                iconSize={64}
-              />
-            ) : (
-              /* Graceful Square/Portrait Fallback */
-              <>
-                <div className="absolute inset-0 sm:hidden">
-                  <ArtworkImage
-                    src={heroArt}
-                    alt={profile.name}
-                    priority
-                    onDimensions={handleHeroDimensions}
-                    className="h-full w-full object-cover object-[50%_26%]"
-                    iconSize={56}
-                  />
-                </div>
-
-                <div className="hidden sm:flex absolute inset-0 items-center justify-center pt-2 pb-12">
-                  <div
-                    className="relative h-full max-h-full aspect-square max-w-[min(88vw,760px)] overflow-hidden"
-                    style={{
-                      WebkitMaskImage:
-                        'radial-gradient(ellipse 78% 84% at 50% 42%, #000 56%, rgba(0,0,0,0.68) 78%, transparent 99%)',
-                      maskImage:
-                        'radial-gradient(ellipse 78% 84% at 50% 42%, #000 56%, rgba(0,0,0,0.68) 78%, transparent 99%)',
-                    }}
-                  >
-                    <ArtworkImage
-                      src={heroArt}
-                      alt={profile.name}
-                      fit="contain"
-                      priority
-                      onDimensions={handleHeroDimensions}
-                      className="h-full w-full object-top"
-                      iconSize={64}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            {/* Optional Artist Motion Video Loop (locked inside heroMediaRef so it never tears out of sync with artwork on scroll) */}
-            {isMotionLoopActive && (
-              <video
-                ref={motionVideoRef}
-                key={motionVideoUrl}
-                src={motionVideoUrl}
-                autoPlay
-                muted
-                loop
-                playsInline
-                preload="metadata"
-                onCanPlay={() => setMotionVideoReady(true)}
-                onPlaying={() => setMotionVideoReady(true)}
-                onError={() => {
-                  setMotionVideoError(true);
-                  setMotionVideoReady(false);
-                }}
-                className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ${
-                  motionVideoReady ? 'opacity-100' : 'opacity-0'
-                }`}
-                aria-hidden="true"
-              />
-            )}
-          </div>
-
-          {/* Subtle Top Legibility Scrim + Seamless Bottom Melt into Page Canvas */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0"
-            style={{
-              backgroundImage: 'linear-gradient(180deg, rgba(0,0,0,0.48) 0%, transparent 26%)',
-            }}
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0"
-            style={{
-              backgroundImage: useDark
-                ? `linear-gradient(to top, ${adaptive.heroFadeBottomColor} 0%, rgba(0, 0, 0, 0.76) 24%, rgba(0, 0, 0, 0.28) 48%, transparent 78%)`
-                : 'linear-gradient(to top, #f5f6f8 0%, rgba(245, 246, 248, 0.90) 22%, rgba(245, 246, 248, 0.28) 48%, transparent 78%)',
-            }}
-          />
         </div>
 
-        {/* Top Navigation Back Button, Artist Motion Toggle & Per-Artist Visual Settings inside Hero (Frontmost Layer) */}
-        <div className="relative z-40 flex items-center justify-between gap-2 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-6">
+        {/* Soft edge vignette for floating top navigation bar */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/45 via-black/15 to-transparent"
+        />
+
+        {/* Soft side vignette so portrait melts gracefully into wide screens */}
+        {useDark && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0"
+            style={{
+              background: `radial-gradient(ellipse 82% 85% at 50% 34%, transparent 45%, rgba(${fadeRgb}, 0.55) 100%)`,
+            }}
+          />
+        )}
+
+        {/* Natural photo-matched seamless bottom fade — zero neon tint, zero hard edge */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0"
+          style={{
+            background: useDark
+              ? `linear-gradient(180deg, transparent 0%, transparent 42%, rgba(${fadeRgb}, 0.22) 58%, rgba(${fadeRgb}, 0.62) 74%, rgba(${fadeRgb}, 0.90) 87%, ${fadeHex} 100%)`
+              : `linear-gradient(180deg, transparent 0%, transparent 44%, rgba(245, 246, 248, 0.28) 60%, rgba(245, 246, 248, 0.72) 76%, rgba(245, 246, 248, 0.94) 89%, #f5f6f8 100%)`,
+          }}
+        />
+      </div>
+
+      {/* ================= 2. HERO FOREGROUND: BACK/VISUAL BAR + CENTERED NAME & CONTROLS ================= */}
+      <div
+        ref={heroWrapRef}
+        className={`relative ${
+          visualMenuOpen || heroMenuOpen ? 'z-40' : 'z-20'
+        } -mx-4 sm:-mx-6 lg:-mx-10 flex flex-col justify-between h-[66vh] sm:h-[70vh] min-h-[460px] max-h-[760px]`}
+      >
+
+        {/* Top Navigation Back Button, Artist Motion Toggle & Per-Artist Visual Settings inside Hero */}
+        <div className="relative z-40 flex items-center justify-between gap-2 px-4 sm:px-6 lg:px-10 pt-16 sm:pt-[74px]">
           <button
             type="button"
             onClick={handleBack}
@@ -1541,7 +1564,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
               <div
                 onClick={(e) => e.stopPropagation()}
                 data-testid="artist-visual-popover"
-                className="animate-popover-in absolute right-0 top-12 z-50 w-72 sm:w-80 overflow-hidden rounded-2xl bg-[#16161e]/96 backdrop-blur-xl border border-white/15 p-3 shadow-2xl text-left text-white space-y-2.5"
+                className="animate-popover-in absolute right-0 top-12 z-50 w-72 sm:w-80 overflow-hidden rounded-2xl bg-[#121215] border border-white/10 p-3 shadow-2xl text-left text-white space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2 px-1">
                   <p className="text-xs font-bold tracking-tight text-white">
@@ -1677,17 +1700,17 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
           </div>
         </div>
 
-        {/* Frontmost Signature Artist Title + Verified Checkmark + Centered Controls (z-40) */}
+        {/* Frontmost Signature Artist Title + Centered Controls */}
         <div
           ref={heroTextRef}
-          className="relative z-40 mt-auto px-4 sm:px-8 lg:px-12 pb-6 sm:pb-10 will-change-[opacity]"
+          className="relative z-40 mt-auto px-4 sm:px-8 lg:px-12 pb-5 sm:pb-7 will-change-[opacity]"
         >
           <div className="mx-auto flex max-w-4xl flex-col items-center text-center">
             <div className="inline-flex max-w-full items-center justify-center gap-2.5 sm:gap-3">
               <h1
                 data-testid="artist-hero-title"
                 data-font-preset={artistTypography.id}
-                className={`text-4xl sm:text-6xl lg:text-[70px] xl:text-[76px] max-w-full line-clamp-2 ${
+                className={`text-4xl sm:text-6xl lg:text-[74px] xl:text-[82px] max-w-full line-clamp-2 ${
                   useDark ? 'text-white' : 'text-zinc-900'
                 }`}
                 style={{
@@ -1697,13 +1720,12 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                   textTransform: artistTypography.textTransform,
                   fontStyle: artistTypography.fontStyle,
                   lineHeight: artistTypography.lineHeight,
-                  textShadow: useDark ? '0 4px 28px rgba(0, 0, 0, 0.62)' : 'none',
+                  textShadow: useDark ? '0 4px 32px rgba(0, 0, 0, 0.72)' : 'none',
                   textWrap: 'balance',
                 }}
               >
                 {profile.name}
               </h1>
-              <VerifiedBadge size={24} title={t('verifiedArtist')} className="shrink-0 drop-shadow-sm" />
             </div>
 
             {/* Centered Hero Controls: [ (i) Info ]  [ ▶ Play ]  [ ★ Star / Favorite ]  [ ⋯ More ] */}
@@ -1780,7 +1802,7 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                 {heroMenuOpen && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="animate-popover-in absolute right-0 bottom-13 z-50 w-52 overflow-hidden rounded-2xl bg-white/95 dark:bg-[#181820]/95 backdrop-blur-xl border border-zinc-200 dark:border-white/12 p-1.5 shadow-2xl text-left"
+                    className="animate-popover-in absolute right-0 bottom-13 z-50 w-52 overflow-hidden rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 p-1.5 shadow-2xl text-left"
                   >
                     <button
                       type="button"
@@ -1877,11 +1899,11 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
             aria-label={lang === 'en' ? `About ${profile.name}` : `ข้อมูลของ ${profile.name}`}
             data-testid="artist-info-modal"
             onClick={() => setInfoModalOpen(false)}
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="animate-popover-in relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/15 bg-[#121218]/95 p-6 text-white shadow-2xl"
+              className="animate-popover-in relative w-full max-w-lg overflow-hidden rounded-3xl border border-white/10 bg-[#121215] p-6 text-white shadow-2xl"
             >
               <button
                 type="button"
@@ -1929,111 +1951,76 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
           document.body
         )}
 
-      {/* 1px Sentinel at end of Hero to trigger Sticky Bar cleanly */}
-      <div ref={heroSentinelRef} aria-hidden="true" className="h-px w-full" />
+      {/* 1px Sentinel to trigger Sticky Bar cleanly once scrolled past hero */}
+      <div ref={heroSentinelRef} aria-hidden="true" className="h-px w-full pointer-events-none" />
 
-      {/* ================= MAIN CONTENT SECTIONS (GPU-friendly gradient canvas without full-page scroll blur) ================= */}
-      <div
-        className="relative z-20 mt-0 px-4 sm:px-6 lg:px-10 pt-8 sm:pt-12 pb-4 space-y-10 sm:space-y-12 rounded-t-[36px] sm:rounded-t-[44px] border-t border-white/15 shadow-[0_-20px_50px_rgba(0,0,0,0.45)]"
-        style={{
-          background: useDark
-            ? 'linear-gradient(180deg, rgba(12, 12, 16, 0.88) 0%, rgba(12, 12, 16, 0.97) 14%, rgba(9, 9, 12, 1) 100%)'
-            : 'linear-gradient(180deg, rgba(245, 246, 248, 0.92) 0%, rgba(245, 246, 248, 0.98) 14%, rgba(245, 246, 248, 1) 100%)',
-        }}
-      >
-        {/* 2. TOP GRID: FEATURED ALBUM (LEFT) + TOP SONGS > (RIGHT) */}
+      {/* ================= 3. SEAMLESS CONTENT OVER HERO FADE (NO BOX, NO BORDER) ================= */}
+      <div className="relative z-10 pt-2 sm:pt-4 pb-6 space-y-10 sm:space-y-12">
+        {/* TOP GRID: BORDERLESS FEATURED ALBUM (LEFT) + HORIZONTAL 3-ROW TOP SONGS > (RIGHT) */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-8 items-start">
-          {/* Left: Featured Album */}
+          {/* Left: Featured Album (borderless Apple Music layout) */}
           {featuredRelease && (
-            <div className="lg:col-span-5 xl:col-span-4 space-y-3.5">
+            <div className="lg:col-span-5 xl:col-span-4 space-y-3">
               <h2 className={`font-display text-lg sm:text-xl font-bold tracking-tight ${useDark ? 'text-white' : 'text-zinc-900'}`}>
-                {lang === 'en' ? 'Latest Release' : 'ผลงานล่าสุดแนะนำ'}
+                {lang === 'en' ? 'Featured Album' : 'ผลงานล่าสุดแนะนำ'}
               </h2>
 
-              <div
-                className="rounded-2xl border p-4 flex flex-col sm:flex-row lg:flex-row gap-4 items-start shadow-sm"
-                style={{
-                  backgroundColor: adaptive.surfaceCardBg,
-                  borderColor: adaptive.surfaceCardBorder,
-                }}
-              >
-                <div className="group relative h-36 w-36 sm:h-36 sm:w-36 shrink-0 overflow-hidden rounded-xl bg-black/25 shadow-md">
-                  <button
-                    type="button"
-                    onClick={() => onOpenAlbum(featuredRelease)}
-                    className="h-full w-full block focus:outline-none"
-                    aria-label={lang === 'en' ? `Open ${featuredRelease.title}` : `เปิด ${featuredRelease.title}`}
-                  >
-                    <ArtworkImage
-                      src={featuredRelease.artwork}
-                      alt={featuredRelease.title}
-                      priority
-                      className="h-full w-full"
-                      iconSize={36}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickPlayRelease(featuredRelease)}
-                    aria-label={lang === 'en' ? `Play ${featuredRelease.title}` : `เล่น ${featuredRelease.title}`}
-                    className="absolute bottom-2.5 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-black/75 border border-white/15 text-white hover:bg-rose-500 transition-colors active:scale-95"
-                  >
-                    <Play size={15} className="fill-current translate-x-[1px]" />
-                  </button>
-                </div>
+              <div className="flex items-start gap-4">
+                <button
+                  type="button"
+                  onClick={() => onOpenAlbum(featuredRelease)}
+                  aria-label={lang === 'en' ? `Open ${featuredRelease.title}` : `เปิด ${featuredRelease.title}`}
+                  className="group relative h-32 w-32 sm:h-36 sm:w-36 shrink-0 overflow-hidden rounded-xl bg-black/30 shadow-2xl focus:outline-none transition-transform duration-300 hover:scale-[1.02]"
+                >
+                  <ArtworkImage
+                    src={featuredRelease.artwork}
+                    alt={featuredRelease.title}
+                    priority
+                    className="h-full w-full"
+                    iconSize={36}
+                  />
+                </button>
 
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-medium font-mono-tabular" style={{ color: adaptive.accentHex }}>
-                    {[featuredRelease.year, getReleaseTypeText(featuredRelease.category)]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => onOpenAlbum(featuredRelease)}
-                    className="mt-1 flex items-center gap-1.5 w-full text-left focus:outline-none"
-                  >
-                    <h3
-                      className={`font-display text-base sm:text-lg font-bold transition-colors line-clamp-2 ${
-                        useDark ? 'text-white hover:text-rose-300' : 'text-zinc-900 hover:text-rose-500'
-                      }`}
+                <div className="min-w-0 flex-1 flex flex-col justify-between self-stretch py-0.5">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAlbum(featuredRelease)}
+                      className="flex items-start gap-1.5 w-full text-left focus:outline-none"
                     >
-                      {featuredRelease.title}
-                    </h3>
-                    {featuredRelease.tracks?.some((tr) => tr.explicit) && (
-                      <ExplicitBadge variant={useDark ? 'on-dark' : 'auto'} />
-                    )}
-                  </button>
-                  {featuredRelease.description && (
-                    <p className={`mt-1.5 text-xs leading-relaxed line-clamp-3 ${useDark ? 'text-white/70' : 'text-zinc-600'}`}>
-                      {featuredRelease.description}
-                    </p>
-                  )}
+                      <h3
+                        className={`font-display text-base sm:text-lg font-bold leading-snug line-clamp-2 transition-colors ${
+                          useDark ? 'text-white hover:text-white/80' : 'text-zinc-900 hover:text-rose-500'
+                        }`}
+                      >
+                        {featuredRelease.title}
+                      </h3>
+                      {featuredRelease.tracks?.some((tr) => tr.explicit) && (
+                        <ExplicitBadge variant={useDark ? 'on-dark' : 'auto'} className="mt-1 shrink-0" />
+                      )}
+                    </button>
 
-                  <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                    <p className={`mt-1 text-xs sm:text-[13px] leading-relaxed line-clamp-2 sm:line-clamp-3 ${useDark ? 'text-white/65' : 'text-zinc-600'}`}>
+                      {featuredRelease.description ||
+                        [featuredRelease.year, getReleaseTypeText(featuredRelease.category), featuredRelease.artist]
+                          .filter(Boolean)
+                          .join(' · ')}
+                    </p>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleQuickPlayRelease(featuredRelease)}
                       aria-label={lang === 'en' ? `Play ${featuredRelease.title}` : `เพิ่มและเล่น ${featuredRelease.title}`}
-                      className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                      className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors active:scale-95 ${
                         useDark
-                          ? 'bg-white/14 text-white hover:bg-white/24'
-                          : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                          ? 'bg-white/14 border-white/10 text-white hover:bg-white/24'
+                          : 'bg-zinc-900/10 border-zinc-900/10 text-zinc-900 hover:bg-zinc-900/20'
                       }`}
                       title={lang === 'en' ? 'Play album' : 'เล่นอัลบั้ม'}
                     >
-                      <Plus size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenAlbum(featuredRelease)}
-                      className={`inline-flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors ${
-                        useDark
-                          ? 'text-white/75 hover:bg-white/[0.1] hover:text-white'
-                          : 'text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
-                      }`}
-                    >
-                      {lang === 'en' ? 'View Tracklist' : 'ดูรายชื่อเพลง'}
+                      <Plus size={16} />
                     </button>
                   </div>
                 </div>
@@ -2041,12 +2028,12 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
             </div>
           )}
 
-          {/* Right: Top Songs Multi-Column Grid */}
-          <div className={featuredRelease ? 'lg:col-span-7 xl:col-span-8 space-y-3.5' : 'lg:col-span-12 space-y-3.5'}>
+          {/* Right: Top Songs Horizontal Multi-Column Shelf (3 stacked songs per column, peeks next column) */}
+          <div className={featuredRelease ? 'lg:col-span-7 xl:col-span-8 space-y-3' : 'lg:col-span-12 space-y-3'}>
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={() => safeTracks.length > 8 && setShowAllTopSongs((v) => !v)}
+                onClick={() => safeTracks.length > 6 && setShowAllTopSongs((v) => !v)}
                 className="group inline-flex items-center gap-1 text-left focus:outline-none"
               >
                 <h2 className={`font-display text-lg sm:text-xl font-bold tracking-tight ${useDark ? 'text-white' : 'text-zinc-900'}`}>
@@ -2055,63 +2042,99 @@ const ArtistProfilePageComponent: React.FC<ArtistProfilePageProps> = ({
                 <ChevronRight
                   size={18}
                   className={`transition-transform group-hover:translate-x-0.5 ${
-                    useDark ? 'text-white/60' : 'text-zinc-500'
+                    useDark ? 'text-white/65' : 'text-zinc-500'
                   }`}
                 />
               </button>
-              {safeTracks.length > 8 && (
+              {showAllTopSongs && safeTracks.length > 6 && (
                 <button
                   type="button"
-                  onClick={() => setShowAllTopSongs((v) => !v)}
+                  onClick={() => setShowAllTopSongs(false)}
                   className={`inline-flex h-8 items-center rounded-full px-3 text-xs font-semibold transition-colors ${
                     useDark
                       ? 'text-white/70 hover:bg-white/[0.1] hover:text-white'
                       : 'text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
                   }`}
                 >
-                  {showAllTopSongs
-                    ? lang === 'en'
-                      ? 'Show Less'
-                      : 'แสดงน้อยลง'
-                    : lang === 'en'
-                    ? `See All (${safeTracks.length})`
-                    : `ดูทั้งหมด (${safeTracks.length})`}
+                  {lang === 'en' ? 'Show Less' : 'แสดงน้อยลง'}
                 </button>
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-1">
-              {displayedTopSongs.map((track) => {
-                const matchedAlbum = albumYearByTitle.get((track.album || '').toLowerCase());
-                const subtitle = [track.album, matchedAlbum?.year].filter(Boolean).join(' · ');
-                return (
-                  <ArtistTopSongRow
-                    key={track.id}
-                    track={track}
-                    tracksContext={safeTracks}
-                    subtitle={subtitle}
-                    matchedAlbum={matchedAlbum}
-                    isCurrent={currentTrackId === track.id}
-                    isPlaying={isPlaying}
-                    fav={isFavorite(track.id)}
-                    off={isOffline(track.id)}
-                    isDownloading={downloadingIds.has(track.id)}
-                    menuOpen={activeSongMenuId === track.id}
-                    useDark={useDark}
-                    batterySaver={batterySaver}
-                    lang={lang}
-                    longPressHandlers={getTrackLongPressHandlers(track)}
-                    onPlayTrack={onPlayTrack}
-                    onAddToQueue={onAddToQueue}
-                    onToggleFavorite={onToggleFavorite}
-                    onToggleOffline={onToggleOffline}
-                    onOpenAlbum={onOpenAlbum}
-                    onOpenTrackMenu={onOpenTrackMenu}
-                    onToggleSongMenu={setActiveSongMenuId}
-                  />
-                );
-              })}
-            </div>
+            {showAllTopSongs ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-1">
+                {displayedTopSongs.map((track) => {
+                  const matchedAlbum = albumYearByTitle.get((track.album || '').toLowerCase());
+                  const subtitle = [track.album, matchedAlbum?.year].filter(Boolean).join(' · ');
+                  return (
+                    <ArtistTopSongRow
+                      key={track.id}
+                      track={track}
+                      tracksContext={safeTracks}
+                      subtitle={subtitle}
+                      matchedAlbum={matchedAlbum}
+                      isCurrent={currentTrackId === track.id}
+                      isPlaying={isPlaying}
+                      fav={isFavorite(track.id)}
+                      off={isOffline(track.id)}
+                      isDownloading={downloadingIds.has(track.id)}
+                      menuOpen={activeSongMenuId === track.id}
+                      useDark={useDark}
+                      batterySaver={batterySaver}
+                      lang={lang}
+                      longPressHandlers={getTrackLongPressHandlers(track)}
+                      onPlayTrack={onPlayTrack}
+                      onAddToQueue={onAddToQueue}
+                      onToggleFavorite={onToggleFavorite}
+                      onToggleOffline={onToggleOffline}
+                      onOpenAlbum={onOpenAlbum}
+                      onOpenTrackMenu={onOpenTrackMenu}
+                      onToggleSongMenu={setActiveSongMenuId}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="no-scrollbar -mx-1 flex gap-4 sm:gap-6 overflow-x-auto px-1 pb-1 snap-x">
+                {topSongColumns.map((col, colIdx) => (
+                  <div
+                    key={colIdx}
+                    className="flex shrink-0 w-[86%] sm:w-[46%] lg:w-[45%] flex-col gap-0.5 snap-start"
+                  >
+                    {col.map((track) => {
+                      const matchedAlbum = albumYearByTitle.get((track.album || '').toLowerCase());
+                      const subtitle = [track.album, matchedAlbum?.year].filter(Boolean).join(' · ');
+                      return (
+                        <ArtistTopSongRow
+                          key={track.id}
+                          track={track}
+                          tracksContext={safeTracks}
+                          subtitle={subtitle}
+                          matchedAlbum={matchedAlbum}
+                          isCurrent={currentTrackId === track.id}
+                          isPlaying={isPlaying}
+                          fav={isFavorite(track.id)}
+                          off={isOffline(track.id)}
+                          isDownloading={downloadingIds.has(track.id)}
+                          menuOpen={activeSongMenuId === track.id}
+                          useDark={useDark}
+                          batterySaver={batterySaver}
+                          lang={lang}
+                          longPressHandlers={getTrackLongPressHandlers(track)}
+                          onPlayTrack={onPlayTrack}
+                          onAddToQueue={onAddToQueue}
+                          onToggleFavorite={onToggleFavorite}
+                          onToggleOffline={onToggleOffline}
+                          onOpenAlbum={onOpenAlbum}
+                          onOpenTrackMenu={onOpenTrackMenu}
+                          onToggleSongMenu={setActiveSongMenuId}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 

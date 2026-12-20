@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareSemver, isRemoteVersionNewer } from './appVersion';
+import { APP_BUILD, APP_VERSION, compareSemver, isRemoteVersionNewer } from './appVersion';
+
+test('APP_VERSION and APP_BUILD match v2.6.5 build 263', () => {
+  assert.equal(APP_VERSION, '2.6.5');
+  assert.ok(APP_BUILD >= 263);
+});
 
 test('compareSemver orders semantic version strings properly', () => {
   assert.equal(compareSemver('2.5.1', '2.5.0'), 1);

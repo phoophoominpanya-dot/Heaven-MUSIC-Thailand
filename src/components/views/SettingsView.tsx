@@ -27,6 +27,7 @@ import {
   Monitor,
   Smartphone,
   ExternalLink,
+  Gamepad2,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/useTranslation';
 import type {
@@ -40,6 +41,7 @@ import type {
   ThemeMode,
 } from '../../types/music';
 import type { DevicePerformanceProfile } from '../../utils/devicePerformance';
+import { getDiscordRpcStatus } from '../../utils/windowBridge';
 import { SlimSlider } from '../SlimSlider';
 
 interface SettingsViewProps {
@@ -97,6 +99,8 @@ interface SettingsViewProps {
   onChangeGithubRepoUrl: (url: string) => void;
   onCheckUpdates: () => Promise<boolean>;
   onApplyUpdate: () => Promise<void>;
+  discordRpcEnabled?: boolean;
+  onToggleDiscordRpc?: () => void;
 }
 
 const ACCENT_PRESETS = [
@@ -131,6 +135,84 @@ const ToggleSwitch: React.FC<{
     />
   </button>
 );
+
+const DiscordRpcSettingsRow: React.FC<{
+  enabled: boolean;
+  onToggle?: () => void;
+  accentColor: string;
+  lang: 'th' | 'en';
+}> = ({ enabled, onToggle, accentColor, lang }) => {
+  const [rpcConnected, setRpcConnected] = useState(false);
+  const [rpcSupported, setRpcSupported] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const status = await getDiscordRpcStatus();
+      if (!active) return;
+      setRpcSupported(status.supported);
+      setRpcConnected(status.enabled && status.connected);
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [enabled]);
+
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="flex items-start gap-3 min-w-0">
+        <div
+          className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
+          style={{ backgroundColor: enabled ? '#5865F2' : accentColor }}
+        >
+          <Gamepad2 size={17} />
+        </div>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+              Discord Rich Presence
+            </p>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                rpcConnected
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  : 'bg-zinc-200/80 dark:bg-white/10 text-zinc-600 dark:text-white/55'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  rpcConnected ? 'bg-emerald-500' : 'bg-zinc-400 dark:bg-white/35'
+                }`}
+              />
+              {rpcConnected ? 'Connected' : 'Disconnected'}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-500 dark:text-white/50 mt-0.5 leading-relaxed">
+            {rpcSupported
+              ? lang === 'en'
+                ? 'Show the currently playing song on your Discord profile (Local Desktop IPC).'
+                : 'แสดงชื่อเพลงและศิลปินที่กำลังฟังบนโปรไฟล์ Discord (เชื่อมต่ออัตโนมัติในแอป Windows)'
+              : lang === 'en'
+              ? 'Available automatically in the Windows (.exe) desktop app when Discord is open.'
+              : 'ทำงานอัตโนมัติในแอป Windows (.exe) เมื่อเปิดโปรแกรม Discord ทิ้งไว้'}
+          </p>
+        </div>
+      </div>
+
+      {onToggle && (
+        <ToggleSwitch
+          checked={enabled}
+          onChange={onToggle}
+          accentColor={enabled ? '#5865F2' : accentColor}
+          label="Discord Rich Presence"
+        />
+      )}
+    </div>
+  );
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   themeMode,
@@ -187,6 +269,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeGithubRepoUrl,
   onCheckUpdates,
   onApplyUpdate,
+  discordRpcEnabled,
+  onToggleDiscordRpc,
 }) => {
   const { t, lang, setLang } = useI18n();
   const [clearing, setClearing] = useState(false);
@@ -1145,6 +1229,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             );
           })()}
         </div>
+
+        <div className="h-px bg-zinc-200/80 dark:bg-white/[0.06]" />
+
+        {/* Discord Rich Presence (Windows EXE / Local IPC) */}
+        <DiscordRpcSettingsRow
+          enabled={Boolean(discordRpcEnabled)}
+          onToggle={onToggleDiscordRpc}
+          accentColor={accentColor}
+          lang={lang}
+        />
 
         <div className="h-px bg-zinc-200/80 dark:bg-white/[0.06]" />
 

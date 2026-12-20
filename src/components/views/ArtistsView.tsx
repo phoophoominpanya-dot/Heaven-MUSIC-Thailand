@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Play, Search } from 'lucide-react';
 import { enrichArtistProfile } from '../../data/artistMockCatalog';
 import { useI18n } from '../../i18n/useTranslation';
-import { fetchArtistProfileClient } from '../../utils/clientArtist';
+import {
+  fetchArtistProfileClient,
+  fetchRealArtistPhotoClient,
+  isLikelyRealArtistPhotoUrl,
+} from '../../utils/clientArtist';
 import { fetchArtistBioClient } from '../../utils/clientCatalog';
 import {
   clearSavedScrollTop,
@@ -137,6 +141,30 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     if (cached) {
       setProfile(cached);
       setLoading(false);
+      // Upgrade stale cached profiles that only hold an album cover or blank photo
+      const pinned = getPinnedArtistPortrait(selectedArtistName);
+      if (!pinned && !isLikelyRealArtistPhotoUrl(cached.heroBackdrop || cached.artwork)) {
+        let cancelledUpgrade = false;
+        fetchRealArtistPhotoClient(cached.name || selectedArtistName)
+          .then((realPhoto) => {
+            if (cancelledUpgrade || !realPhoto?.url) return;
+            setProfile((prev) => {
+              if (!prev) return prev;
+              const updated: ArtistProfile = {
+                ...prev,
+                artwork: realPhoto.url,
+                heroBackdrop: realPhoto.url,
+                heroIsWide: realPhoto.isWide,
+              };
+              setCachedArtistProfile(selectedArtistName, lang, updated);
+              return updated;
+            });
+          })
+          .catch(() => {});
+        return () => {
+          cancelledUpgrade = true;
+        };
+      }
       return;
     }
 
@@ -196,12 +224,40 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
 
         const enriched = enrichArtistProfile(normalized, lang);
         const pinned = getPinnedArtistPortrait(selectedArtistName);
-        const lockedArt = pinned || enriched.artwork || lockedArtworkRef.current;
+
+        // Prefer real artist photo over album covers when backend didn't return one
+        let resolvedRealPhoto: { url: string; isWide: boolean } | null = null;
+        if (
+          !pinned &&
+          !isLikelyRealArtistPhotoUrl(enriched.heroBackdrop) &&
+          !isLikelyRealArtistPhotoUrl(enriched.artwork)
+        ) {
+          const hit = await fetchRealArtistPhotoClient(enriched.name || selectedArtistName);
+          if (hit?.url) {
+            resolvedRealPhoto = { url: hit.url, isWide: hit.isWide };
+          }
+        }
+
+        const bestArt =
+          pinned ||
+          resolvedRealPhoto?.url ||
+          (isLikelyRealArtistPhotoUrl(enriched.heroBackdrop) ? enriched.heroBackdrop : '') ||
+          (isLikelyRealArtistPhotoUrl(enriched.artwork) ? enriched.artwork : '') ||
+          enriched.heroBackdrop ||
+          enriched.artwork ||
+          lockedArtworkRef.current;
+
         const finalProfile: ArtistProfile = {
           ...enriched,
-          artwork: lockedArt,
-          heroBackdrop: lockedArt,
-          heroIsWide: pinned ? false : lockedArt === enriched.heroBackdrop ? enriched.heroIsWide : false,
+          artwork: bestArt,
+          heroBackdrop: bestArt,
+          heroIsWide: pinned
+            ? false
+            : resolvedRealPhoto
+            ? resolvedRealPhoto.isWide
+            : bestArt === enriched.heroBackdrop
+            ? enriched.heroIsWide
+            : false,
         };
         if (finalProfile.tracks.length > 0 || finalProfile.albums.length > 0) {
           setCachedArtistProfile(selectedArtistName, lang, finalProfile);
@@ -227,7 +283,9 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     const pinned = getPinnedArtistPortrait(selectedArtistName);
     setProfile((prev) => {
       if (!prev) return prev;
-      if (!pinned && prev.artwork) return prev;
+      if (!pinned && prev.artwork && (isLikelyRealArtistPhotoUrl(prev.heroBackdrop || prev.artwork) || !isLikelyRealArtistPhotoUrl(resolvedLockedArtwork))) {
+        return prev;
+      }
       if (prev.artwork === resolvedLockedArtwork && prev.heroBackdrop === resolvedLockedArtwork) return prev;
       const updated: ArtistProfile = {
         ...prev,
@@ -327,28 +385,30 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
 
   if (selectedArtistName && selectedAlbum) {
     return (
-      <AlbumDetailView
-        albumId={selectedAlbum.id}
-        initialAlbum={selectedAlbum}
-        batterySaver={batterySaver}
-        backLabel={lang === 'en' ? `Back to ${selectedArtistName}` : `กลับไปหน้า ${selectedArtistName}`}
-        onBack={handleBackFromAlbum}
-        currentTrackId={currentTrackId}
-        isPlaying={isPlaying}
-        isFavorite={isFavorite}
-        isOffline={isOffline}
-        downloadingIds={downloadingIds}
-        onPlayTrack={onPlayTrack}
-        onShufflePlay={onShuffleTracks}
-        onAddToQueue={onAddToQueue}
-        onToggleFavorite={onToggleFavorite}
-        onToggleOffline={onToggleOffline}
-        onArtistClick={(name) => {
-          setSelectedAlbum(null);
-          onSelectArtist(name);
-        }}
-        onOpenTrackMenu={onOpenTrackMenu}
-      />
+      <div className="pt-16 sm:pt-[74px]">
+        <AlbumDetailView
+          albumId={selectedAlbum.id}
+          initialAlbum={selectedAlbum}
+          batterySaver={batterySaver}
+          backLabel={lang === 'en' ? `Back to ${selectedArtistName}` : `กลับไปหน้า ${selectedArtistName}`}
+          onBack={handleBackFromAlbum}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          isFavorite={isFavorite}
+          isOffline={isOffline}
+          downloadingIds={downloadingIds}
+          onPlayTrack={onPlayTrack}
+          onShufflePlay={onShuffleTracks}
+          onAddToQueue={onAddToQueue}
+          onToggleFavorite={onToggleFavorite}
+          onToggleOffline={onToggleOffline}
+          onArtistClick={(name) => {
+            setSelectedAlbum(null);
+            onSelectArtist(name);
+          }}
+          onOpenTrackMenu={onOpenTrackMenu}
+        />
+      </div>
     );
   }
 
@@ -358,8 +418,8 @@ const ArtistsViewComponent: React.FC<ArtistsViewProps> = ({
     return (
       <>
         {loading && !profile ? (
-          <div className="space-y-6 pb-24 md:pb-16 -mx-4 sm:-mx-6 lg:-mx-10 -mt-5">
-            <div className="h-[56vh] min-h-[430px] sm:h-[62vh] lg:h-[68vh] xl:h-[72vh] max-h-[780px] bg-zinc-200 dark:bg-[#14141a] animate-pulse" />
+          <div className="space-y-6 pb-24 md:pb-16 -mx-4 sm:-mx-6 lg:-mx-10 mt-0">
+            <div className="h-[72vh] min-h-[520px] sm:h-[78vh] max-h-[880px] bg-zinc-200 dark:bg-[#14141a] animate-pulse" />
             <div className="px-4 sm:px-6 lg:px-10 space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-4 h-44 rounded-2xl bg-zinc-200 dark:bg-[#14141a] animate-pulse" />

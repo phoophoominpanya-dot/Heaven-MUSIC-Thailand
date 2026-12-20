@@ -185,7 +185,7 @@ export const DetailsModal: React.FC<DetailsModalProps> = ({
         aria-label={t('toolsTitle')}
         style={popoverStyle}
         onClick={(e) => e.stopPropagation()}
-        className="animate-popover-in fixed max-h-[min(74dvh,520px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#181822]/96 backdrop-blur-2xl border border-white/14 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.68)] text-white"
+        className="animate-popover-in fixed max-h-[min(74dvh,520px)] overflow-y-auto no-scrollbar rounded-2xl bg-[#121215] border border-white/10 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.72)] text-white"
       >
         {/* Compact Header */}
         <div className="flex items-center justify-between pb-3 border-b border-white/10">

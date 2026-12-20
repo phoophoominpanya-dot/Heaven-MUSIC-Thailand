@@ -10,6 +10,170 @@ let localServer = null;
 let localOrigin = null;
 let pendingDeepLink = null;
 
+// Native zero-dependency Discord Local RPC client (named pipe / unix socket)
+const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1345000000000000000';
+let discordEnabled = true;
+let discordConnected = false;
+let discordSocket = null;
+let discordLastActivity = null;
+let discordNonce = 1;
+let discordReconnectTimer = null;
+
+function getDiscordIpcPaths() {
+  if (process.platform === 'win32') {
+    const pipes = [];
+    for (let i = 0; i < 10; i++) pipes.push(`\\\\.\\pipe\\discord-ipc-${i}`);
+    return pipes;
+  }
+  const base =
+    process.env.XDG_RUNTIME_DIR ||
+    process.env.TMPDIR ||
+    process.env.TMP ||
+    process.env.TEMP ||
+    '/tmp';
+  const paths = [];
+  for (let i = 0; i < 10; i++) paths.push(path.join(base, `discord-ipc-${i}`));
+  return paths;
+}
+
+function sendDiscordFrame(socket, op, payload) {
+  if (!socket || socket.destroyed) return;
+  try {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8');
+    const header = Buffer.alloc(8);
+    header.writeInt32LE(op, 0);
+    header.writeInt32LE(body.length, 4);
+    socket.write(Buffer.concat([header, body]));
+  } catch {
+    // ignore broken pipe errors
+  }
+}
+
+function pushDiscordActivity(activity) {
+  discordLastActivity = activity || null;
+  if (!discordEnabled || !discordConnected || !discordSocket) return;
+  const nonce = String(discordNonce++);
+  if (!activity) {
+    sendDiscordFrame(discordSocket, 1, {
+      cmd: 'SET_ACTIVITY',
+      args: { pid: process.pid },
+      nonce,
+    });
+    return;
+  }
+  const details = String(activity.title || 'Heaven Music').slice(0, 128);
+  const state = String(activity.artist ? `by ${activity.artist}` : 'Listening on Heaven Music').slice(0, 128);
+  const payload = {
+    details,
+    state,
+    assets: {
+      large_text: String(activity.album || 'Heaven Music').slice(0, 128),
+    },
+  };
+  if (activity.isPlaying && typeof activity.startTimestamp === 'number') {
+    payload.timestamps = { start: Math.floor(activity.startTimestamp) };
+  }
+  sendDiscordFrame(discordSocket, 1, {
+    cmd: 'SET_ACTIVITY',
+    args: { pid: process.pid, activity: payload },
+    nonce,
+  });
+}
+
+function destroyDiscordSocket() {
+  if (discordReconnectTimer) {
+    clearTimeout(discordReconnectTimer);
+    discordReconnectTimer = null;
+  }
+  discordConnected = false;
+  if (discordSocket) {
+    try {
+      discordSocket.destroy();
+    } catch {
+      // ignore
+    }
+    discordSocket = null;
+  }
+}
+
+function connectDiscordIpc(pathIndex = 0) {
+  if (!discordEnabled) return;
+  if (discordSocket && !discordSocket.destroyed) return;
+  const paths = getDiscordIpcPaths();
+  if (pathIndex >= paths.length) {
+    discordConnected = false;
+    if (!discordReconnectTimer) {
+      discordReconnectTimer = setTimeout(() => {
+        discordReconnectTimer = null;
+        if (discordEnabled) connectDiscordIpc(0);
+      }, 15000);
+    }
+    return;
+  }
+
+  let settled = false;
+  let sock;
+  try {
+    sock = net.createConnection(paths[pathIndex]);
+  } catch {
+    connectDiscordIpc(pathIndex + 1);
+    return;
+  }
+
+  let readBuf = Buffer.alloc(0);
+
+  sock.on('connect', () => {
+    settled = true;
+    discordSocket = sock;
+    sendDiscordFrame(sock, 0, { v: 1, client_id: DISCORD_CLIENT_ID });
+  });
+
+  sock.on('data', (chunk) => {
+    readBuf = Buffer.concat([readBuf, chunk]);
+    while (readBuf.length >= 8) {
+      const op = readBuf.readInt32LE(0);
+      const len = readBuf.readInt32LE(4);
+      if (len < 0 || len > 1024 * 1024) {
+        sock.destroy();
+        break;
+      }
+      if (readBuf.length < 8 + len) break;
+      const bodyStr = readBuf.slice(8, 8 + len).toString('utf8');
+      readBuf = readBuf.slice(8 + len);
+      try {
+        const msg = JSON.parse(bodyStr);
+        if (op === 1 && msg?.evt === 'READY') {
+          discordConnected = true;
+          if (discordLastActivity) pushDiscordActivity(discordLastActivity);
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    }
+  });
+
+  sock.on('error', () => {
+    if (!settled) {
+      settled = true;
+      sock.destroy();
+      connectDiscordIpc(pathIndex + 1);
+    }
+  });
+
+  sock.on('close', () => {
+    if (discordSocket === sock) {
+      discordSocket = null;
+      discordConnected = false;
+      if (discordEnabled && !discordReconnectTimer) {
+        discordReconnectTimer = setTimeout(() => {
+          discordReconnectTimer = null;
+          if (discordEnabled) connectDiscordIpc(0);
+        }, 12000);
+      }
+    }
+  });
+}
+
 if (process.defaultApp && process.argv.length >= 2) {
   app.setAsDefaultProtocolClient('heavenmusic', process.execPath, [path.resolve(process.argv[1])]);
 } else {
@@ -69,6 +233,9 @@ const MIME_TYPES = {
 
 const OAUTH_POPUP_HOSTS = [
   'accounts.google.com',
+  'apis.google.com',
+  'googleusercontent.com',
+  'gstatic.com',
   'discord.com',
   'discordapp.com',
   'firebaseapp.com',
@@ -355,6 +522,8 @@ async function createWindow() {
     frame: false,
     titleBarStyle: 'hidden',
     transparent: true,
+    roundedCorners: true,
+    hasShadow: true,
     backgroundColor: '#00000000',
     autoHideMenuBar: true,
     webPreferences: {
@@ -364,9 +533,17 @@ async function createWindow() {
     },
   });
 
-  // Clean Chrome UA so Google OAuth popups do not reject the window
-  const cleanUa = stripElectronUa(mainWindow.webContents.getUserAgent());
+  // Clean Chrome UA across main window and all child OAuth popups so Google does not reject Electron
+  const cleanUa = stripElectronUa(app.userAgentFallback || mainWindow.webContents.getUserAgent());
+  app.userAgentFallback = cleanUa;
   mainWindow.webContents.setUserAgent(cleanUa);
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    try {
+      childWindow.webContents.setUserAgent(cleanUa);
+    } catch {
+      // ignore closed child window
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isOAuthPopupUrl(url)) {
@@ -441,8 +618,43 @@ ipcMain.handle('shell:open-external', async (_event, rawUrl) => {
   }
 });
 
+ipcMain.handle('discord:get-status', () => ({
+  supported: true,
+  enabled: discordEnabled,
+  connected: discordConnected,
+}));
+
+ipcMain.handle('discord:set-enabled', (_event, enabled) => {
+  discordEnabled = Boolean(enabled);
+  if (discordEnabled) {
+    connectDiscordIpc(0);
+    if (discordConnected && discordLastActivity) pushDiscordActivity(discordLastActivity);
+  } else {
+    if (discordConnected && discordSocket) {
+      sendDiscordFrame(discordSocket, 1, {
+        cmd: 'SET_ACTIVITY',
+        args: { pid: process.pid },
+        nonce: String(discordNonce++),
+      });
+    }
+    destroyDiscordSocket();
+  }
+  return { supported: true, enabled: discordEnabled, connected: discordConnected };
+});
+
+ipcMain.handle('discord:update-activity', (_event, activity) => {
+  pushDiscordActivity(activity);
+  return { connected: discordConnected };
+});
+
+ipcMain.handle('discord:clear-activity', () => {
+  pushDiscordActivity(null);
+  return { connected: discordConnected };
+});
+
 app.whenReady().then(async () => {
   await createWindow();
+  if (discordEnabled) connectDiscordIpc(0);
   if (pendingDeepLink) {
     const saved = pendingDeepLink;
     pendingDeepLink = null;
@@ -451,7 +663,11 @@ app.whenReady().then(async () => {
     });
   }
 });
+app.on('before-quit', () => {
+  destroyDiscordSocket();
+});
 app.on('window-all-closed', () => {
+  destroyDiscordSocket();
   if (localServer) {
     try {
       localServer.close();

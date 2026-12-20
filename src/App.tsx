@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BatteryCharging,
   CheckCircle2,
@@ -51,6 +52,14 @@ import type {
 import { detectDevicePerformance, resolveEffectivePerformanceTier } from './utils/devicePerformance';
 import { getPinnedArtistPortrait } from './utils/mediaCache';
 import { loadCustomProfile } from './utils/userProfileStore';
+import {
+  clearDiscordRpcActivity,
+  isDesktopWindowEnvironment,
+  setDiscordRpcEnabled as syncDiscordRpcEnabled,
+  subscribeDesktopWindowEnvironment,
+  subscribeWindowState,
+  updateDiscordRpcActivity,
+} from './utils/windowBridge';
 
 const TabTransitionShell: React.FC<{ animate: boolean; children: React.ReactNode }> = ({ animate, children }) => {
   const [settled, setSettled] = useState(!animate);
@@ -87,6 +96,7 @@ const SHOW_RECENTS_KEY = 'cadence_show_home_recents_v1';
 const SHOW_ARTISTS_KEY = 'cadence_show_home_artists_v1';
 const THEME_MODE_KEY = 'heaven_theme_mode_v1';
 const APP_LANG_KEY = 'heaven_language_v1';
+const DISCORD_RPC_KEY = 'heaven_discord_rpc_enabled_v1';
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -165,6 +175,29 @@ function AppContent({
   const [helpCenterIssue, setHelpCenterIssue] = useState<HelpCenterIssue | null>(null);
   const [isRetryingHelpIssue, setIsRetryingHelpIssue] = useState(false);
   const [isMvPlaying, setIsMvPlaying] = useState(false);
+  const [isDesktopWin, setIsDesktopWin] = useState<boolean>(() => isDesktopWindowEnvironment());
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [discordRpcEnabled, setDiscordRpcEnabled] = useState<boolean>(() =>
+    readBoolPref(DISCORD_RPC_KEY, true)
+  );
+
+  useEffect(() => {
+    const unsubEnv = subscribeDesktopWindowEnvironment(setIsDesktopWin);
+    const unsubMax = subscribeWindowState(setIsWindowMaximized);
+    return () => {
+      unsubEnv();
+      unsubMax();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DISCORD_RPC_KEY, String(discordRpcEnabled));
+    } catch {
+      // ignore
+    }
+    void syncDiscordRpcEnabled(discordRpcEnabled);
+  }, [discordRpcEnabled]);
   const parseHashRoute = useCallback((): { tab: AppTab; artist: string | null; artistId: string | null } => {
     if (typeof window === 'undefined') return { tab: 'listen', artist: null, artistId: null };
     const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
@@ -220,6 +253,7 @@ function AppContent({
   const [activeTab, setActiveTab] = useState<AppTab>(initialRouteRef.current.tab);
   const [selectedArtistName, setSelectedArtistName] = useState<string | null>(initialRouteRef.current.artist);
   const [selectedArtistId, setSelectedArtistId] = useState<string | null>(initialRouteRef.current.artistId);
+  const isViewingArtistProfile = activeTab === 'artists' && Boolean(selectedArtistName);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -703,6 +737,25 @@ function AppContent({
   ];
 
   const { currentTrack } = player;
+
+  useEffect(() => {
+    if (!discordRpcEnabled || !currentTrack) {
+      void clearDiscordRpcActivity();
+      return;
+    }
+    const elapsedSec = player.activeAudioRef.current?.currentTime || 0;
+    const startTimestamp = player.isPlaying
+      ? Date.now() - Math.floor(elapsedSec * 1000)
+      : undefined;
+    void updateDiscordRpcActivity({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      isPlaying: player.isPlaying,
+      startTimestamp,
+    });
+  }, [discordRpcEnabled, currentTrack, player.isPlaying, player.activeAudioRef]);
+
   const fallbackAccent = library.account.accentColor || '#f43f5e';
   const dynamicTheme = useTrackAccentColor(
     dynamicThemeEnabled ? currentTrack?.artwork : undefined,
@@ -716,6 +769,8 @@ function AppContent({
   return (
     <div
       className={`relative flex h-dvh w-full flex-col overflow-hidden text-zinc-900 dark:text-white select-none transition-colors duration-500 ${
+        isDesktopWin && !isWindowMaximized ? 'rounded-2xl overflow-hidden border border-white/[0.08]' : ''
+      } ${
         batterySaver && isDark ? 'bg-black' : 'bg-[#f5f6f8] dark:bg-[#09090c]'
       } ${animationLevel === 'minimal' || isMvPlaying ? 'motion-minimal' : ''}`}
       style={
@@ -728,11 +783,32 @@ function AppContent({
           : undefined
       }
     >
-      {/* Frameless Desktop Custom Titlebar (visible on md+ / desktop webviews) */}
+      {/* Blended Frameless Desktop Window Controls Overlay */}
       <DesktopTitlebar accentColor={accentColor} isFullPlayerOpen={isFullPlayerOpen} />
 
-      {/* Clean Modern Responsive Top Header */}
-      <header className="relative z-20 flex shrink-0 items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 lg:px-10 pt-safe pb-2.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#f5f6f8]/88 dark:bg-[#0b0b10]/85 backdrop-blur-md">
+      {/* Clean Modern Responsive Top Header — Seamless Gradient Dissolve (Zero Divider Line) */}
+      <header
+        className={`${
+          isViewingArtistProfile
+            ? 'dark absolute top-0 inset-x-0 z-30'
+            : 'relative z-20'
+        } flex shrink-0 items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 lg:px-10 ${
+          isDesktopWin ? 'pt-9' : 'pt-safe'
+        } pb-3 transition-colors duration-300`}
+      >
+        {/* Seamless gradient scrim masked smoothly downward — never clips dropdowns or active lines */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-0 -bottom-4 -z-10 ${
+            isViewingArtistProfile
+              ? 'bg-gradient-to-b from-black/65 via-black/30 to-transparent'
+              : 'bg-gradient-to-b from-[#f5f6f8]/95 via-[#f5f6f8]/65 to-transparent dark:from-[#09090c]/92 dark:via-[#09090c]/58 dark:to-transparent'
+          }`}
+          style={{
+            maskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
+            WebkitMaskImage: 'linear-gradient(to bottom, black 60%, transparent 100%)',
+          }}
+        />
         <button
           type="button"
           onClick={() => handleNavigateTab('listen')}
@@ -844,7 +920,7 @@ function AppContent({
             {isTimerMenuOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="animate-popover-in absolute right-0 top-11 z-40 w-52 overflow-hidden rounded-2xl bg-white/96 dark:bg-[#181822]/96 backdrop-blur-xl border border-zinc-200 dark:border-white/14 p-1.5 shadow-2xl"
+                className="animate-popover-in absolute right-0 top-11 z-40 w-52 overflow-hidden rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 p-1.5 shadow-2xl"
               >
                 <p className="px-2.5 py-1.5 text-[11px] font-semibold text-zinc-500 dark:text-white/55">
                   {t('sleepTimer')}
@@ -947,67 +1023,84 @@ function AppContent({
       {/* Scrollable Main Content */}
       <main
         ref={mainRef}
-        className="no-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 lg:px-10 pt-5 pb-0"
+        className={`no-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 sm:px-6 lg:px-10 ${
+          isViewingArtistProfile ? 'pt-0' : 'pt-5'
+        } pb-0`}
       >
         {!isOnline && (
-          <div className="mb-4 flex items-center gap-2 rounded-2xl bg-white dark:bg-[#181820] border border-zinc-200 dark:border-white/10 px-3.5 py-2 text-xs text-zinc-800 dark:text-white/85">
+          <div className="mb-4 flex items-center gap-2 rounded-2xl bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 px-3.5 py-2 text-xs text-zinc-800 dark:text-white/85">
             <WifiOff size={14} className="text-amber-500 dark:text-amber-400 shrink-0" />
             <span>{t('offlineNotice')}</span>
           </div>
         )}
 
-        {updater.justUpdatedVersion && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-200">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CheckCircle2 size={15} className="shrink-0 text-emerald-500" />
-              <span className="font-medium truncate">
-                {lang === 'en'
-                  ? `Updated to Heaven Music v${updater.justUpdatedVersion} successfully.`
-                  : `อัปเดตเป็น Heaven Music เวอร์ชัน v${updater.justUpdatedVersion} เรียบร้อยแล้ว`}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={updater.clearJustUpdated}
-              aria-label="Dismiss updated notification"
-              className="flex h-7 w-7 items-center justify-center rounded-full text-emerald-600/70 dark:text-emerald-200/70 hover:text-emerald-900 dark:hover:text-white"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
+        {(updater.justUpdatedVersion || (updater.updateAvailable && !updater.bannerDismissed)) &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-[9999] flex w-[min(92vw,540px)] flex-col gap-2">
+              {updater.justUpdatedVersion && (
+                <div className="pointer-events-auto animate-popover-in flex items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#121215] border border-emerald-500/40 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-200 shadow-2xl">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CheckCircle2 size={15} className="shrink-0 text-emerald-500" />
+                    <span className="font-medium truncate">
+                      {lang === 'en'
+                        ? `Updated to Heaven Music v${updater.justUpdatedVersion} successfully.`
+                        : `อัปเดตเป็น Heaven Music เวอร์ชัน v${updater.justUpdatedVersion} เรียบร้อยแล้ว`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={updater.clearJustUpdated}
+                    aria-label="Dismiss updated notification"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-emerald-600/70 dark:text-emerald-200/70 hover:text-emerald-900 dark:hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
 
-        {updater.updateAvailable && !updater.bannerDismissed && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#181822] border border-rose-500/35 px-4 py-2.5 text-xs shadow-sm">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Sparkles size={15} className="shrink-0 text-rose-500" />
-              <span className="font-medium text-zinc-900 dark:text-white truncate">
-                {lang === 'en'
-                  ? `A new version of Heaven Music (${updater.remoteVersion ? `v${updater.remoteVersion}` : 'Latest'}) is ready.`
-                  : `พบเวอร์ชันใหม่ของ Heaven Music (${updater.remoteVersion ? `v${updater.remoteVersion}` : 'ล่าสุด'}) พร้อมใช้งานแล้ว`}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void updater.applyUpdate()}
-                disabled={updater.status === 'updating'}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-rose-500 px-3.5 text-xs font-semibold text-white hover:bg-rose-600 transition-colors"
-              >
-                <Download size={13} />
-                <span>{updater.status === 'updating' ? (lang === 'en' ? 'Updating...' : 'กำลังอัปเดต...') : lang === 'en' ? 'Update Now' : 'อัปเดตเลย'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={updater.dismissBanner}
-                aria-label="Dismiss update notification"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-              >
-                <X size={14} />
-              </button>
-            </div>
-          </div>
-        )}
+              {updater.updateAvailable && !updater.bannerDismissed && (
+                <div className="pointer-events-auto animate-popover-in flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white dark:bg-[#121215] border border-rose-500/40 px-4 py-2.5 text-xs shadow-2xl">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Sparkles size={15} className="shrink-0 text-rose-500" />
+                    <span className="font-medium text-zinc-900 dark:text-white truncate">
+                      {lang === 'en'
+                        ? `A new version of Heaven Music (${updater.remoteVersion ? `v${updater.remoteVersion}` : 'Latest'}) is ready.`
+                        : `พบเวอร์ชันใหม่ของ Heaven Music (${updater.remoteVersion ? `v${updater.remoteVersion}` : 'ล่าสุด'}) พร้อมใช้งานแล้ว`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void updater.applyUpdate()}
+                      disabled={updater.status === 'updating'}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-rose-500 px-3.5 text-xs font-semibold text-white hover:bg-rose-600 transition-colors"
+                    >
+                      <Download size={13} />
+                      <span>
+                        {updater.status === 'updating'
+                          ? lang === 'en'
+                            ? 'Updating...'
+                            : 'กำลังอัปเดต...'
+                          : lang === 'en'
+                          ? 'Update Now'
+                          : 'อัปเดตเลย'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={updater.dismissBanner}
+                      aria-label="Dismiss update notification"
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>,
+            document.body
+          )}
 
         <TabTransitionShell
           key={activeTab}
@@ -1181,6 +1274,8 @@ function AppContent({
               onChangeGithubRepoUrl={updater.setGithubRepoUrl}
               onCheckUpdates={() => updater.checkForUpdates(true)}
               onApplyUpdate={updater.applyUpdate}
+              discordRpcEnabled={discordRpcEnabled}
+              onToggleDiscordRpc={() => setDiscordRpcEnabled((v) => !v)}
             />
           )}
 

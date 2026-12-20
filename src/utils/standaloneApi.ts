@@ -8,6 +8,7 @@ import {
   searchCatalogClient,
 } from './clientCatalog';
 import { fetchClientWordLyrics } from './clientLyrics';
+import { importPlaylistClient } from './clientPlaylistImport';
 import {
   cleanAudioSearchTitle,
   scoreOfficialChannelPriority,
@@ -414,7 +415,7 @@ function deriveArtistsFromTracks(tracks: TrackItem[]): ArtistSummary[] {
  */
 export async function handleStandaloneApiRequest(
   apiPath: string,
-  _init?: RequestInit,
+  init?: RequestInit,
   fetcher: typeof fetch = fetch
 ): Promise<Response> {
   const url = new URL(apiPath, 'https://heaven.local');
@@ -575,6 +576,30 @@ export async function handleStandaloneApiRequest(
       duration: mv.duration,
       streams: [],
       fallbackPreviewUrl: mv.videoUrl,
+    });
+  }
+
+  if (pathname === '/api/import-playlist') {
+    let body: { url?: string; text?: string; name?: string; lang?: 'th' | 'en' } = {};
+    try {
+      if (typeof init?.body === 'string' && init.body.trim()) {
+        body = JSON.parse(init.body) as typeof body;
+      }
+    } catch {
+      return jsonResponse({ error: 'Invalid playlist import payload' }, 400);
+    }
+    const imported = await importPlaylistClient(body, fetcher);
+    if (!imported || !imported.tracks.length) {
+      return jsonResponse(
+        { error: 'No tracks found from this link or text payload' },
+        422
+      );
+    }
+    return jsonResponse({
+      name: imported.name,
+      sourceLabel: imported.sourceLabel,
+      totalParsed: imported.tracks.length,
+      tracks: imported.tracks,
     });
   }
 

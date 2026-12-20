@@ -80,7 +80,7 @@ export const SlimSlider: React.FC<SlimSliderProps> = ({
   const restingFillColor =
     surfaceTone === 'auto'
       ? accentColor || 'var(--heaven-accent, #f43f5e)'
-      : 'rgba(255, 255, 255, 0.88)';
+      : 'rgba(255, 255, 255, 0.96)';
 
   return (
     <div
@@ -97,12 +97,12 @@ export const SlimSlider: React.FC<SlimSliderProps> = ({
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
       onKeyDown={handleKeyDown}
-      className={`group relative flex h-8 cursor-pointer items-center touch-none select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full ${className}`}
+      className={`group relative flex h-8 cursor-pointer items-center touch-none select-none outline-none focus:outline-none focus-visible:outline-none rounded-full ${className}`}
     >
-      {/* Balanced Smooth Track */}
+      {/* Clean sleek bar-only slider (no circular thumb knob): h-1 idle, h-1.5 hover, h-2 drag */}
       <div
         className={`relative w-full overflow-hidden rounded-full transition-[height] duration-150 ease-out ${baseTrackClass} ${
-          isDragging ? 'h-[7px]' : 'h-[5px] group-hover:h-[6px]'
+          isDragging ? 'h-2' : 'h-1 group-hover:h-1.5'
         }`}
       >
         {/* Active Fill */}
@@ -110,28 +110,12 @@ export const SlimSlider: React.FC<SlimSliderProps> = ({
           className="h-full w-full origin-left rounded-full will-change-transform transition-[background-color,box-shadow] duration-150"
           style={{
             transform: `scaleX(${ratio})`,
-            backgroundColor: isDragging ? resolvedAccent : restingFillColor,
-            boxShadow: isDragging
-              ? `0 0 8px ${resolvedAccent}, 0 0 18px rgba(var(--heaven-accent-rgb, 244, 63, 94), 0.78)`
-              : 'none',
+            backgroundColor:
+              isDragging && surfaceTone === 'auto' ? resolvedAccent : restingFillColor,
+            boxShadow: isDragging ? '0 0 12px rgba(255, 255, 255, 0.55)' : 'none',
           }}
         />
       </div>
-
-      {/* Thumb hidden on rest & hover — Neon Ring & Glow shown ONLY while dragging */}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-[opacity,transform,box-shadow,background-color] duration-150 ${
-          isDragging ? 'h-4 w-4 opacity-100 scale-100' : 'h-3 w-3 opacity-0 scale-0'
-        }`}
-        style={{
-          left: `${(ratio * 100).toFixed(3)}%`,
-          backgroundColor: '#ffffff',
-          boxShadow: isDragging
-            ? `0 0 0 2px ${resolvedAccent}, 0 0 12px ${resolvedAccent}, 0 0 24px rgba(var(--heaven-accent-rgb, 244, 63, 94), 0.92)`
-            : 'none',
-        }}
-      />
     </div>
   );
 };

@@ -26,7 +26,6 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
 }) => {
   const { lang } = useI18n();
   const fillRef = useRef<HTMLDivElement | null>(null);
-  const thumbRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [displaySeconds, setDisplaySeconds] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -39,9 +38,6 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
     const clamped = Math.max(0, Math.min(1, ratio));
     if (fillRef.current) {
       fillRef.current.style.transform = `scaleX(${clamped})`;
-    }
-    if (thumbRef.current) {
-      thumbRef.current.style.left = `${(clamped * 100).toFixed(3)}%`;
     }
   };
 
@@ -157,11 +153,11 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
           if (e.key === 'ArrowRight') onSeek((audioRef.current?.currentTime || 0) + 5);
           if (e.key === 'ArrowLeft') onSeek(Math.max(0, (audioRef.current?.currentTime || 0) - 5));
         }}
-        className="group relative flex h-8 cursor-pointer items-center touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 rounded-full"
+        className="group relative flex h-8 cursor-pointer items-center touch-none outline-none focus:outline-none focus-visible:outline-none rounded-full"
       >
         <div
           className={`relative w-full overflow-hidden rounded-full bg-white/20 transition-[height] duration-150 ease-out ${
-            isDragging ? 'h-[7px]' : 'h-[5px] group-hover:h-[6px]'
+            isDragging ? 'h-2' : 'h-1 group-hover:h-1.5'
           }`}
         >
           <div
@@ -169,30 +165,11 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
             className="h-full w-full origin-left rounded-full will-change-transform transition-[background-color,box-shadow] duration-150"
             style={{
               transform: 'scaleX(0)',
-              backgroundColor: isDragging
-                ? 'var(--heaven-accent-light, #fb7185)'
-                : 'rgba(255, 255, 255, 0.92)',
-              boxShadow: isDragging
-                ? '0 0 10px var(--heaven-accent, #f43f5e), 0 0 22px rgba(var(--heaven-accent-rgb, 244, 63, 94), 0.85)'
-                : 'none',
+              backgroundColor: 'rgba(255, 255, 255, 0.94)',
+              boxShadow: isDragging ? '0 0 12px rgba(255, 255, 255, 0.6)' : 'none',
             }}
           />
         </div>
-
-        {/* Thumb hidden on rest & hover -> Neon illuminated point while dragging */}
-        <div
-          ref={thumbRef}
-          aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white transition-[opacity,transform,box-shadow] duration-150 ${
-            isDragging ? 'h-4 w-4 opacity-100 scale-100' : 'h-3 w-3 opacity-0 scale-0'
-          }`}
-          style={{
-            left: '0%',
-            boxShadow: isDragging
-              ? '0 0 0 2px var(--heaven-accent-light, #fb7185), 0 0 12px var(--heaven-accent, #f43f5e), 0 0 26px rgba(var(--heaven-accent-rgb, 244, 63, 94), 0.95)'
-              : 'none',
-          }}
-        />
       </div>
 
       <div className="flex items-center justify-between text-[11px] font-medium text-white/65 font-mono-tabular -mt-0.5">

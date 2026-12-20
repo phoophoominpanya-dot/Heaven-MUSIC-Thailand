@@ -4,6 +4,18 @@ import { fetchArtistBioClient } from './clientCatalog';
 const ITUNES_SEARCH_URL = 'https://itunes.apple.com/search';
 const ITUNES_LOOKUP_URL = 'https://itunes.apple.com/lookup';
 const SAAVN_API = 'https://jiosaavn-api-privatecvc2.vercel.app';
+const DEEZER_SEARCH_ARTIST_URL = 'https://api.deezer.com/search/artist';
+const AUDIODB_SEARCH_URL = 'https://www.theaudiodb.com/api/v1/json/2/search.php';
+
+export interface RealArtistPhotoResult {
+  url: string;
+  isWide: boolean;
+  source: 'deezer' | 'wikipedia' | 'theaudiodb';
+}
+
+const realPhotoCache = new Map<string, { ts: number; result: RealArtistPhotoResult | null }>();
+const REAL_PHOTO_HIT_TTL = 1000 * 60 * 60 * 6; // 6 hours
+const REAL_PHOTO_MISS_TTL = 1000 * 60 * 5; // 5 minutes
 
 function toHighResArtwork(url?: string): string {
   if (!url) return '';
@@ -11,6 +23,292 @@ function toHighResArtwork(url?: string): string {
   return https
     .replace(/\/\d+x\d+bb(\.[a-z0-9]+)$/i, '/600x600bb$1')
     .replace(/\/\d+x\d+([-.])/i, '/600x600$1');
+}
+
+function normalizeArtistMatchKey(name?: string): string {
+  return (name || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\u0E00-\u0E7F]+/gi, ' ')
+    .trim();
+}
+
+function isValidDeezerArtistPhoto(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  // Reject Deezer's blank/default silhouette URLs
+  if (/\/images\/artist\/\/|\bdefault\b|\/artist\/0x|\/artist\/[0-9a-f]{32}\/\d+x\d+.*\/blank/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+function isValidWikiImage(url?: string): boolean {
+  if (!url) return false;
+  const lower = url.trim().toLowerCase();
+  if (!/^https?:\/\//.test(lower)) return false;
+  if (lower.endsWith('.svg') || lower.includes('.svg/') || lower.includes('no_image') || lower.includes('flag_of')) {
+    return false;
+  }
+  return true;
+}
+
+function upgradeWikiThumb(url: string): string {
+  return url.replace(/\/(\d+)px-([^/]+)$/i, (_m, size, name) => {
+    const num = Number(size);
+    return Number.isFinite(num) && num < 960 ? `/1000px-${name}` : `/${size}px-${name}`;
+  });
+}
+
+/**
+ * Returns true if the URL appears to be an authentic artist portrait/editorial image
+ * rather than a square album cover (e.g., iTunes `image/thumb/Music...`).
+ */
+export function isLikelyRealArtistPhotoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  const lower = url.trim().toLowerCase();
+  if (!/^https?:\/\//.test(lower)) return false;
+  if (lower.includes('dzcdn.net/images/artist/') || lower.includes('deezer.com/artist/')) {
+    return isValidDeezerArtistPhoto(url);
+  }
+  if (lower.includes('wikimedia.org/') || lower.includes('wikipedia.org/')) {
+    return isValidWikiImage(url);
+  }
+  if (lower.includes('theaudiodb.com/images/media/artist/')) {
+    return true;
+  }
+  if (lower.includes('mzstatic.com/image/thumb/features') || lower.includes('mzstatic.com/image/thumb/amg')) {
+    return true;
+  }
+  return false;
+}
+
+interface DeezerArtistItem {
+  id?: number;
+  name?: string;
+  nb_fan?: number;
+  picture_xl?: string;
+  picture_big?: string;
+  picture_medium?: string;
+}
+
+function pickBestDeezerArtistPhoto(items: DeezerArtistItem[], targetName: string): RealArtistPhotoResult | null {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const targetKey = normalizeArtistMatchKey(targetName);
+  const scored = items
+    .map((item) => {
+      const candidateName = (item.name || '').trim();
+      const candKey = normalizeArtistMatchKey(candidateName);
+      const url = (item.picture_xl || item.picture_big || item.picture_medium || '').trim().replace(/^http:\/\//i, 'https://');
+      if (!isValidDeezerArtistPhoto(url)) return null;
+      let score = 0;
+      if (candKey && targetKey && candKey === targetKey) score += 1000;
+      else if (candKey && targetKey && (candKey.includes(targetKey) || targetKey.includes(candKey))) score += 450;
+      else return null; // avoid returning unrelated artists
+      // Prefer picture_xl & popular verified artist entry
+      if (item.picture_xl && url === item.picture_xl.replace(/^http:\/\//i, 'https://')) score += 100;
+      score += Math.min(200, Math.log10(Math.max(10, Number(item.nb_fan || 0))) * 30);
+      return { url, score };
+    })
+    .filter((x): x is { url: string; score: number } => Boolean(x))
+    .sort((a, b) => b.score - a.score);
+
+  if (!scored[0]) return null;
+  return { url: scored[0].url, isWide: false, source: 'deezer' };
+}
+
+function fetchDeezerArtistJsonp(query: string, timeoutMs = 4500): Promise<DeezerArtistItem[]> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    const cbName = `__hmDzCb_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const script = document.createElement('script');
+    const win = window as unknown as Record<string, unknown>;
+    let done = false;
+
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      try {
+        delete win[cbName];
+      } catch {
+        win[cbName] = undefined;
+      }
+      script.remove();
+    };
+
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve([]);
+    }, timeoutMs);
+
+    win[cbName] = (payload: { data?: DeezerArtistItem[] }) => {
+      const data = Array.isArray(payload?.data) ? payload.data : [];
+      cleanup();
+      resolve(data);
+    };
+
+    script.onerror = () => {
+      cleanup();
+      resolve([]);
+    };
+    script.async = true;
+    script.src = `${DEEZER_SEARCH_ARTIST_URL}?q=${encodeURIComponent(query)}&limit=6&output=jsonp&callback=${cbName}`;
+    document.head.appendChild(script);
+  });
+}
+
+async function fetchDeezerArtistPhoto(cleanName: string): Promise<RealArtistPhotoResult | null> {
+  // 1. Direct JSONP (CORS-free in browsers, no third-party proxy dependency)
+  if (typeof document !== 'undefined') {
+    const jsonpItems = await fetchDeezerArtistJsonp(cleanName, 4500);
+    const jsonpHit = pickBestDeezerArtistPhoto(jsonpItems, cleanName);
+    if (jsonpHit) return jsonpHit;
+  }
+
+  // 2. Fallback via public CORS proxies (works in Node/Electron/restricted CSP)
+  const rawTarget = `${DEEZER_SEARCH_ARTIST_URL}?q=${encodeURIComponent(cleanName)}&limit=6`;
+  const proxies = [
+    `https://corsproxy.io/?url=${encodeURIComponent(rawTarget)}`,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(rawTarget)}`,
+  ];
+
+  for (const proxyUrl of proxies) {
+    try {
+      const res = await fetch(proxyUrl, { signal: AbortSignal.timeout(4500) });
+      if (!res.ok) continue;
+      const json = (await res.json()) as { data?: DeezerArtistItem[] };
+      const hit = pickBestDeezerArtistPhoto(json?.data || [], cleanName);
+      if (hit) return hit;
+    } catch {
+      // try next proxy
+    }
+  }
+  return null;
+}
+
+interface WikiSummaryPayload {
+  type?: string;
+  title?: string;
+  description?: string;
+  extract?: string;
+  originalimage?: { source?: string; width?: number; height?: number };
+  thumbnail?: { source?: string; width?: number; height?: number };
+}
+
+function isLikelyMusicWikiSummary(data: WikiSummaryPayload): boolean {
+  if (!data || data.type === 'disambiguation') return false;
+  const hay = `${data.description || ''} ${data.extract || ''}`.toLowerCase();
+  if (!hay.trim()) return true;
+  return /singer|musician|rapper|band|group|artist|songwriter|producer|dj|vocalist|pop|rock|hip hop|indie|music|นักร้อง|ศิลปิน|วงดนตรี|แร็ปเปอร์|นักดนตรี/.test(
+    hay
+  );
+}
+
+async function fetchWikipediaArtistPhoto(cleanName: string): Promise<RealArtistPhotoResult | null> {
+  const baseSlug = cleanName.trim().replace(/\s+/g, '_');
+  if (!baseSlug) return null;
+  const candidates = [
+    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(baseSlug)}`,
+    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(`${baseSlug}_(singer)`)}`,
+    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(`${baseSlug}_(band)`)}`,
+    `https://th.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(baseSlug)}`,
+  ];
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) continue;
+      const data = (await res.json()) as WikiSummaryPayload;
+      if (!isLikelyMusicWikiSummary(data)) continue;
+      const orig = data.originalimage?.source;
+      const thumb = data.thumbnail?.source;
+      if (isValidWikiImage(orig)) {
+        const w = data.originalimage?.width || 0;
+        const h = data.originalimage?.height || 0;
+        return {
+          url: orig!.trim().replace(/^http:\/\//i, 'https://'),
+          isWide: w > 0 && h > 0 && w / h >= 1.25,
+          source: 'wikipedia',
+        };
+      }
+      if (isValidWikiImage(thumb)) {
+        const w = data.thumbnail?.width || 0;
+        const h = data.thumbnail?.height || 0;
+        return {
+          url: upgradeWikiThumb(thumb!.trim().replace(/^http:\/\//i, 'https://')),
+          isWide: w > 0 && h > 0 && w / h >= 1.25,
+          source: 'wikipedia',
+        };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+async function fetchAudioDbArtistPhoto(cleanName: string): Promise<RealArtistPhotoResult | null> {
+  try {
+    const res = await fetch(`${AUDIODB_SEARCH_URL}?s=${encodeURIComponent(cleanName)}`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      artists?: Array<{
+        strArtist?: string;
+        strArtistThumb?: string;
+        strArtistFanart?: string;
+        strArtistWideThumb?: string;
+      }>;
+    };
+    const first = json?.artists?.[0];
+    if (!first) return null;
+    const fanart = (first.strArtistFanart || first.strArtistWideThumb || '').trim();
+    const thumb = (first.strArtistThumb || '').trim();
+    if (thumb && /^https?:\/\//i.test(thumb)) {
+      return { url: thumb.replace(/^http:\/\//i, 'https://'), isWide: false, source: 'theaudiodb' };
+    }
+    if (fanart && /^https?:\/\//i.test(fanart)) {
+      return { url: fanart.replace(/^http:\/\//i, 'https://'), isWide: true, source: 'theaudiodb' };
+    }
+  } catch {
+    // ignore 404/network errors from AudioDB
+  }
+  return null;
+}
+
+/**
+ * Fetches an authentic high-resolution artist profile photo (never an album cover).
+ * Priority: Deezer `picture_xl` -> Wikipedia `originalimage`/`thumbnail` -> TheAudioDB.
+ */
+export async function fetchRealArtistPhotoClient(
+  artistName: string
+): Promise<RealArtistPhotoResult | null> {
+  const cleanName = cleanArtistQuery(artistName || '');
+  if (!cleanName) return null;
+  const cacheKey = normalizeArtistMatchKey(cleanName);
+  const now = Date.now();
+  const cached = realPhotoCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.result ? REAL_PHOTO_HIT_TTL : REAL_PHOTO_MISS_TTL;
+    if (now - cached.ts < ttl) return cached.result;
+  }
+
+  // Run Deezer first (highest reliability & consistent 1000x1000 portraits), Wikipedia & AudioDB concurrently as fast backups
+  const [deezerRes, wikiRes, audioDbRes] = await Promise.all([
+    fetchDeezerArtistPhoto(cleanName).catch(() => null),
+    fetchWikipediaArtistPhoto(cleanName).catch(() => null),
+    fetchAudioDbArtistPhoto(cleanName).catch(() => null),
+  ]);
+
+  const best = deezerRes || wikiRes || audioDbRes || null;
+  realPhotoCache.set(cacheKey, { ts: now, result: best });
+  return best;
 }
 
 function cleanArtistQuery(raw: string): string {
@@ -161,6 +459,9 @@ export async function fetchArtistProfileClient(
   let albums: AlbumSummary[] = [];
   let singlesAndEps: AlbumSummary[] = [];
 
+  // Start authentic artist photo lookup immediately in parallel with iTunes catalog calls
+  const realPhotoPromise = cleanName ? fetchRealArtistPhotoClient(cleanName) : Promise.resolve(null);
+
   try {
     // 1. Resolve artistId via iTunes Search if not provided
     if (!resolvedId && cleanName) {
@@ -268,20 +569,28 @@ export async function fetchArtistProfileClient(
     if (albums.length === 0) albums = saavn.albums;
   }
 
+  const [realPhoto, bio] = await Promise.all([
+    realPhotoPromise.catch(() => null),
+    cleanName ? fetchArtistBioClient(resolvedName || cleanName) : Promise.resolve(''),
+  ]);
+
+  const fallbackPreferred =
+    preferredArtwork && preferredArtwork.trim() ? preferredArtwork.trim() : '';
   const artwork =
-    (preferredArtwork && preferredArtwork.trim()) ||
+    realPhoto?.url ||
+    (isLikelyRealArtistPhotoUrl(fallbackPreferred) ? fallbackPreferred : '') ||
+    fallbackPreferred ||
     albums[0]?.artwork ||
     singlesAndEps[0]?.artwork ||
     tracks[0]?.artwork ||
     '';
 
-  const bio = cleanName ? await fetchArtistBioClient(resolvedName || cleanName) : '';
-
   const profile: ArtistProfile = {
     name: resolvedName,
     genre: resolvedGenre,
     artwork,
-    heroBackdrop: artwork,
+    heroBackdrop: realPhoto?.url || artwork,
+    heroIsWide: realPhoto ? realPhoto.isWide : false,
     bio,
     albums,
     singlesAndEps,
@@ -297,6 +606,7 @@ export async function fetchArtistProfileClient(
     albums: profile.albums.length,
     singlesAndEps: (profile.singlesAndEps || []).length,
     hasArtwork: Boolean(profile.artwork),
+    photoSource: realPhoto?.source || 'fallback',
   });
 
   return profile;

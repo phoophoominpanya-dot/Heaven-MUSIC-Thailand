@@ -11,12 +11,22 @@ export interface DynamicAccentTheme {
   softBg: string;
   glowBg: string;
   avgBrightness: number;
+  vibrantPalette: string[];
+  vibrantRgbPalette: Array<[number, number, number]>;
 }
 
 const themeCache = new Map<string, DynamicAccentTheme>();
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+export function clampVibrantHsl(h: number, s: number, l: number): [number, number, number] {
+  const safeH = ((h % 360) + 360) % 360;
+  // Vibrant Color Extraction rules: S in 75-95%, L in 45-60% (never muddy/dark < 40%)
+  const safeS = clamp(s, 75, 95);
+  const safeL = clamp(l, 45, 60);
+  return [safeH, safeS, safeL];
 }
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
@@ -50,7 +60,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 }
 
 function hslToRgb(hDeg: number, sPct: number, lPct: number): [number, number, number] {
-  const h = ((hDeg % 360) + 360) % 360 / 360;
+  const h = (((hDeg % 360) + 360) % 360) / 360;
   const s = clamp(sPct, 0, 100) / 100;
   const l = clamp(lPct, 0, 100) / 100;
 
@@ -99,14 +109,39 @@ function parseHexToRgb(hex: string): [number, number, number] {
   return [244, 63, 94];
 }
 
-function buildThemeFromHsl(h: number, s: number, l: number, avgBrightness = 0.5): DynamicAccentTheme {
-  const baseL = clamp(l, 55, 65);
-  const baseS = clamp(s, 58, 90);
+function hueDistance(a: number, b: number): number {
+  const d = Math.abs((((a - b) % 360) + 360) % 360);
+  return Math.min(d, 360 - d);
+}
 
-  const [r500, g500, b500] = hslToRgb(h, baseS, baseL);
-  const [r400, g400, b400] = hslToRgb(h, baseS, clamp(baseL + 8, 62, 74));
-  const [r300, g300, b300] = hslToRgb(h, clamp(baseS - 6, 45, 88), clamp(baseL + 16, 70, 84));
-  const [r600, g600, b600] = hslToRgb(h, clamp(baseS + 4, 58, 92), clamp(baseL - 10, 42, 54));
+function buildVibrantPaletteFromHue(h: number, s: number, l: number): Array<[number, number, number]> {
+  const [bh, bs, bl] = clampVibrantHsl(h, s, l);
+  return [
+    hslToRgb(bh, bs, bl),
+    hslToRgb(bh + 32, clamp(bs + 4, 75, 95), clamp(bl + 4, 46, 60)),
+    hslToRgb(bh - 34, clamp(bs - 2, 75, 95), clamp(bl - 3, 45, 58)),
+    hslToRgb(bh + 64, clamp(bs, 75, 95), clamp(bl + 2, 45, 60)),
+  ];
+}
+
+function buildThemeFromHsl(
+  h: number,
+  s: number,
+  l: number,
+  avgBrightness = 0.5,
+  customVibrantRgb?: Array<[number, number, number]>
+): DynamicAccentTheme {
+  const [baseH, baseS, baseL] = clampVibrantHsl(h, s, l);
+
+  const [r500, g500, b500] = hslToRgb(baseH, baseS, baseL);
+  const [r400, g400, b400] = hslToRgb(baseH, baseS, clamp(baseL + 8, 52, 68));
+  const [r300, g300, b300] = hslToRgb(baseH, clamp(baseS - 4, 70, 92), clamp(baseL + 16, 64, 78));
+  const [r600, g600, b600] = hslToRgb(baseH, clamp(baseS + 3, 75, 95), clamp(baseL - 6, 40, 52));
+
+  const vibrantRgbPalette =
+    customVibrantRgb && customVibrantRgb.length >= 4
+      ? customVibrantRgb.slice(0, 4)
+      : buildVibrantPaletteFromHue(baseH, baseS, baseL);
 
   return {
     hex: rgbToHex(r500, g500, b500),
@@ -115,16 +150,127 @@ function buildThemeFromHsl(h: number, s: number, l: number, avgBrightness = 0.5)
     shade400: rgbToHex(r400, g400, b400),
     shade500: rgbToHex(r500, g500, b500),
     shade600: rgbToHex(r600, g600, b600),
-    softBg: `rgba(${r500}, ${g500}, ${b500}, 0.14)`,
-    glowBg: `rgba(${r500}, ${g500}, ${b500}, 0.28)`,
+    softBg: `rgba(${r500}, ${g500}, ${b500}, 0.16)`,
+    glowBg: `rgba(${r500}, ${g500}, ${b500}, 0.34)`,
     avgBrightness,
+    vibrantPalette: vibrantRgbPalette.map(([r, g, b]) => rgbToHex(r, g, b)),
+    vibrantRgbPalette,
   };
 }
 
 function buildThemeFromHex(hex: string): DynamicAccentTheme {
   const [r, g, b] = parseHexToRgb(hex);
   const [h, s, l] = rgbToHsl(r, g, b);
-  return buildThemeFromHsl(h, s || 78, l || 58, 0.5);
+  return buildThemeFromHsl(h, s || 86, l || 54, 0.5);
+}
+
+/**
+ * Extracts 4 distinct highest-saturation vibrant colors from pixel data (never muddy average gray).
+ * Forces HSL Saturation 75-95% and Lightness 45-60%.
+ */
+export function extractVibrantPaletteFromImageData(data: Uint8ClampedArray): {
+  palette: Array<[number, number, number]>;
+  primaryHsl: [number, number, number];
+  avgBrightness: number;
+  maxSatSeen: number;
+} {
+  interface ColorCandidate {
+    h: number;
+    s: number;
+    l: number;
+    score: number;
+  }
+
+  // Group into 36 hue buckets (10° each) keeping the highest-saturation vivid peak in each bucket
+  const buckets = new Array<{
+    score: number;
+    bestH: number;
+    bestS: number;
+    bestL: number;
+  }>(36);
+  for (let i = 0; i < 36; i++) {
+    buckets[i] = { score: 0, bestH: i * 10, bestS: 0, bestL: 52 };
+  }
+
+  let lumSum = 0;
+  let opaqueCount = 0;
+  let maxSatSeen = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 180) continue;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    opaqueCount += 1;
+
+    const [h, s, l] = rgbToHsl(r, g, b);
+    if (s > maxSatSeen) maxSatSeen = s;
+
+    // Exclude near-black, pure white, and desaturated gray pixels
+    if (l < 12 || l > 90 || s < 22) continue;
+
+    // Pure vibrance weighting: strongly reward highest saturation & lively mid-tones
+    const midScore = 1 - Math.abs(l - 50) / 50;
+    const pixelScore = Math.pow(s / 100, 1.8) * (0.4 + 0.6 * Math.max(0.12, midScore));
+    const binIdx = Math.floor((((h % 360) + 360) % 360) / 10) % 36;
+    const bucket = buckets[binIdx];
+    bucket.score += pixelScore;
+    if (s > bucket.bestS || (s === bucket.bestS && midScore > 0.5)) {
+      bucket.bestH = h;
+      bucket.bestS = s;
+      bucket.bestL = l;
+    }
+  }
+
+  const avgBrightness = opaqueCount > 0 ? clamp(lumSum / opaqueCount, 0, 1) : 0.5;
+
+  const ranked: ColorCandidate[] = buckets
+    .filter((b) => b.score > 0.05 && b.bestS >= 22)
+    .map((b) => ({ h: b.bestH, s: b.bestS, l: b.bestL, score: b.score * (0.5 + b.bestS / 100) }))
+    .sort((a, b) => b.score - a.score);
+
+  if (!ranked.length || maxSatSeen < 20) {
+    // Monochrome / B&W cover -> vivid luminous electric indigo-blue quartet
+    const fallbackPalette = buildVibrantPaletteFromHue(224, 86, 55);
+    return {
+      palette: fallbackPalette,
+      primaryHsl: [224, 86, 55],
+      avgBrightness,
+      maxSatSeen,
+    };
+  }
+
+  // Pick up to 4 well-separated vibrant peaks (min 24° apart when possible)
+  const chosen: ColorCandidate[] = [];
+  for (const cand of ranked) {
+    if (chosen.length >= 4) break;
+    if (chosen.every((c) => hueDistance(c.h, cand.h) >= 24)) {
+      chosen.push(cand);
+    }
+  }
+  // Fill remaining slots with analogous harmonic shifts around the strongest vibrant peak
+  const primary = chosen[0];
+  const shifts = [38, -42, 86, 145];
+  let shiftIdx = 0;
+  while (chosen.length < 4) {
+    const h = (primary.h + shifts[shiftIdx % shifts.length] + 360) % 360;
+    chosen.push({
+      h,
+      s: clamp(primary.s * 1.05, 78, 94),
+      l: clamp(50 + (shiftIdx % 2 === 0 ? 5 : -3), 45, 60),
+      score: 0,
+    });
+    shiftIdx++;
+  }
+
+  const clampedPalette = chosen.slice(0, 4).map((c) => {
+    const [ch, cs, cl] = clampVibrantHsl(c.h, c.s * 1.15, c.l);
+    return hslToRgb(ch, cs, cl);
+  });
+
+  const primaryHsl = clampVibrantHsl(primary.h, primary.s * 1.15, primary.l);
+  return { palette: clampedPalette, primaryHsl, avgBrightness, maxSatSeen };
 }
 
 function applyThemeToDocument(theme: DynamicAccentTheme) {
@@ -141,7 +287,7 @@ function applyThemeToDocument(theme: DynamicAccentTheme) {
 }
 
 /**
- * Extracts a vivid, legible accent palette and average brightness from an artwork URL.
+ * Extracts a vivid, high-saturation vibrant palette and accent theme from an artwork URL.
  * Pass `syncGlobalDocument = false` when inspecting albums/artists so the playing track's
  * global CSS theme stays intact.
  */
@@ -183,7 +329,7 @@ export function useTrackAccentColor(
       if (cancelled) return;
       try {
         const canvas = document.createElement('canvas');
-        const size = 14;
+        const size = 24;
         canvas.width = size;
         canvas.height = size;
         const ctx = canvas.getContext('2d');
@@ -192,67 +338,14 @@ export function useTrackAccentColor(
         ctx.drawImage(img, 0, 0, size, size);
         const { data } = ctx.getImageData(0, 0, size, size);
 
-        // Bucket hues into 24 bins (15 deg each) weighted by vibrance & contrast
-        const bins = new Array<{ weight: number; hSin: number; hCos: number; sSum: number; lSum: number }>(24);
-        for (let i = 0; i < 24; i++) {
-          bins[i] = { weight: 0, hSin: 0, hCos: 0, sSum: 0, lSum: 0 };
-        }
-
-        let maxSatSeen = 0;
-        let lumSum = 0;
-        let opaqueCount = 0;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const a = data[i + 3];
-          if (a < 180) continue;
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-          opaqueCount += 1;
-
-          const [h, s, l] = rgbToHsl(r, g, b);
-
-          if (s > maxSatSeen) maxSatSeen = s;
-
-          // Ignore deep dark shadows, blown-out highlights, and muddy grays for vivid accent extraction
-          if (l < 14 || l > 88 || s < 16) continue;
-
-          // Favor vibrant midtones over muddy dark/light tones
-          const midtoneScore = 1 - Math.abs(l - 52) / 52;
-          const weight = (s / 100) * (0.45 + 0.55 * Math.max(0.1, midtoneScore));
-          const binIdx = Math.floor(((h % 360) + 360) % 360 / 15) % 24;
-          const rad = (h * Math.PI) / 180;
-
-          bins[binIdx].weight += weight;
-          bins[binIdx].hSin += Math.sin(rad) * weight;
-          bins[binIdx].hCos += Math.cos(rad) * weight;
-          bins[binIdx].sSum += s * weight;
-          bins[binIdx].lSum += l * weight;
-        }
-
-        const avgBrightness = opaqueCount > 0 ? clamp(lumSum / opaqueCount, 0, 1) : 0.5;
-
-        let bestBin = bins[0];
-        for (const bin of bins) {
-          if (bin.weight > bestBin.weight) bestBin = bin;
-        }
-
-        let resolved: DynamicAccentTheme;
-        if (bestBin.weight > 0.2 && maxSatSeen >= 18) {
-          const avgHue = ((Math.atan2(bestBin.hSin, bestBin.hCos) * 180) / Math.PI + 360) % 360;
-          const avgSat = bestBin.sSum / bestBin.weight;
-          const avgLight = bestBin.lSum / bestBin.weight;
-          resolved = buildThemeFromHsl(
-            avgHue,
-            clamp(avgSat * 1.08, 62, 88),
-            clamp(avgLight, 56, 65),
-            avgBrightness
-          );
-        } else {
-          // Monochrome / B&W cover -> cool ice-blue accent with true cover brightness
-          resolved = buildThemeFromHsl(212, 68, 62, avgBrightness);
-        }
+        const extracted = extractVibrantPaletteFromImageData(data);
+        const resolved = buildThemeFromHsl(
+          extracted.primaryHsl[0],
+          extracted.primaryHsl[1],
+          extracted.primaryHsl[2],
+          extracted.avgBrightness,
+          extracted.palette
+        );
 
         themeCache.set(artworkUrl, resolved);
         if (themeCache.size > 160) {

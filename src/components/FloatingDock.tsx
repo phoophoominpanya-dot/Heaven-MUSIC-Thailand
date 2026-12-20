@@ -151,7 +151,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = React.memo(
           <div
             aria-hidden={!playerExpanded}
             className={`pointer-events-none fixed inset-x-0 bottom-[calc(max(env(safe-area-inset-bottom,0px),10px)+10px)] px-3 sm:px-5 flex justify-center ${
-              dockFocus === 'player' ? 'z-40' : 'z-35'
+              dockFocus === 'player' ? 'z-40' : 'z-[35]'
             }`}
           >
             <div
@@ -170,7 +170,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = React.memo(
               }}
             >
               <div
-                className="flex h-16 items-center justify-between gap-2.5 rounded-2xl bg-white/95 dark:bg-[#16161e]/95 backdrop-blur-xl px-3 shadow-2xl border transition-colors duration-500"
+                className="flex h-16 items-center justify-between gap-2.5 rounded-2xl bg-white dark:bg-[#121215] px-3 shadow-2xl border transition-colors duration-500"
                 style={{
                   borderColor: batterySaver
                     ? isDark
@@ -275,7 +275,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = React.memo(
                 lang === 'en' ? `Expand Now Playing: ${currentTrack.title}` : `เปิดแถบกำลังเล่น: ${currentTrack.title}`
               }
               title={`${currentTrack.title} · ${currentTrack.artist}`}
-              className="group relative flex h-14 w-14 items-center justify-center rounded-2xl bg-white/95 dark:bg-[#16161e]/95 backdrop-blur-xl p-1 shadow-2xl border active:scale-95 transition-transform"
+              className="group relative flex h-14 w-14 items-center justify-center rounded-2xl bg-white dark:bg-[#121215] p-1 shadow-2xl border active:scale-95 transition-transform"
               style={{
                 borderColor: batterySaver
                   ? isDark
@@ -322,12 +322,12 @@ export const FloatingDock: React.FC<FloatingDockProps> = React.memo(
           <div
             aria-hidden={!menuExpanded}
             className={`pointer-events-none fixed inset-x-0 bottom-[calc(max(env(safe-area-inset-bottom,0px),10px)+10px)] flex md:hidden justify-center px-3 ${
-              dockFocus === 'menu' ? 'z-40' : 'z-35'
+              dockFocus === 'menu' ? 'z-40' : 'z-[35]'
             }`}
           >
             <nav
               aria-label="Mobile Navigation"
-              className={`inline-flex items-center gap-1 rounded-full bg-white/95 dark:bg-[#131319]/95 backdrop-blur-xl border border-zinc-200 dark:border-white/[0.1] px-2 py-1.5 shadow-2xl ${
+              className={`inline-flex items-center gap-1 rounded-full bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 px-2 py-1.5 shadow-2xl ${
                 reduceDockMotion
                   ? ''
                   : 'transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-[transform,opacity]'
@@ -392,7 +392,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = React.memo(
               onClick={openMobileMenuFromBubble}
               aria-label={lang === 'en' ? 'Open Navigation Menu' : 'เปิดแถบเมนู'}
               title={lang === 'en' ? 'Open Navigation Menu' : 'เปิดแถบเมนู'}
-              className="relative flex h-14 w-14 items-center justify-center rounded-full bg-white/95 dark:bg-[#131319]/95 backdrop-blur-xl border border-zinc-200 dark:border-white/[0.14] text-zinc-900 dark:text-white shadow-2xl active:scale-95 transition-transform"
+              className="relative flex h-14 w-14 items-center justify-center rounded-full bg-white dark:bg-[#121215] border border-zinc-200 dark:border-white/10 text-zinc-900 dark:text-white shadow-2xl active:scale-95 transition-transform"
             >
               <LayoutGrid size={21} style={{ color: accentColor }} />
               <span

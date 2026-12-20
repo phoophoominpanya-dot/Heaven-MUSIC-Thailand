@@ -2,13 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   EyeOff,
-  Languages,
   Loader2,
   Mic2,
   RefreshCw,
-  RotateCcw,
   Search,
-  SlidersHorizontal,
 } from 'lucide-react';
 import { useI18n } from '../i18n/useTranslation';
 import type { LyricLine, LyricsResponse, LyricTextSize, LyricWord, PerformanceTier, TrackItem } from '../types/music';
@@ -17,11 +14,24 @@ import {
   fallbackTranslateLines,
   getKaraokeReading,
   hasCJKOrHangul,
+  resolveLyricFontPreset,
+  stripLyricsMetadataHeader,
   type DetectedLyricLang,
   type KaraokeScript,
+  type LyricFontMode,
   type TranslationTarget,
 } from '../utils/lyricsHelpers';
 import { fetchClientWordLyrics } from '../utils/clientLyrics';
+import { stepSyncOffset } from '../utils/lyricsRedesignHelpers';
+
+export interface LyricsMetaSnapshot {
+  source: string;
+  mode: LyricsResponse['mode'];
+  detectedLang: DetectedLyricLang;
+  supportsKaraoke: boolean;
+  isTranslating: boolean;
+  hasDurationMismatch: boolean;
+}
 
 interface SyncedLyricsProps {
   track: TrackItem | null;
@@ -36,6 +46,23 @@ interface SyncedLyricsProps {
   neonGlow?: boolean;
   onSeek: (seconds: number) => void;
   onDetectExplicit?: (trackId: string) => void;
+  translationMode?: TranslationTarget;
+  onChangeTranslationMode?: (next: TranslationTarget) => void;
+  karaokeMode?: 'off' | KaraokeScript;
+  onChangeKaraokeMode?: (next: 'off' | KaraokeScript) => void;
+  fontMode?: LyricFontMode;
+  onChangeFontMode?: (next: LyricFontMode) => void;
+  syncOffsetSec?: number;
+  onChangeSyncOffsetSec?: (next: number) => void;
+  altIndex?: number;
+  onChangeAltIndex?: (next: number) => void;
+  customSearchQuery?: string;
+  onChangeCustomSearchQuery?: (next: string) => void;
+  isSearchOpen?: boolean;
+  onSetIsSearchOpen?: (open: boolean) => void;
+  lyricsHidden?: boolean;
+  onSetLyricsHidden?: (hidden: boolean) => void;
+  onMetaChange?: (meta: LyricsMetaSnapshot) => void;
 }
 
 const LYRIC_SIZE_CLASSES: Record<
@@ -43,24 +70,31 @@ const LYRIC_SIZE_CLASSES: Record<
   { rowPad: string; main: string; backing: string; backingOnly: string }
 > = {
   small: {
-    rowPad: 'pb-4 sm:pb-5',
-    main: 'text-[19px] sm:text-[23px] lg:text-[26px] font-bold leading-[1.3] tracking-[-0.015em]',
-    backing: 'text-[13px] sm:text-[15px] font-medium leading-[1.34]',
-    backingOnly: 'text-[15px] sm:text-[17px] font-medium leading-[1.36]',
+    rowPad: 'pb-3 sm:pb-3.5',
+    main: 'text-[clamp(1.1rem,1.7vw,1.42rem)] font-semibold leading-[1.32] tracking-[-0.015em]',
+    backing: 'text-[clamp(0.84rem,1.15vw,0.98rem)] font-medium leading-[1.34]',
+    backingOnly: 'text-[clamp(0.92rem,1.35vw,1.1rem)] font-medium leading-[1.36]',
   },
   medium: {
-    rowPad: 'pb-5 sm:pb-6',
-    main: 'text-[23px] sm:text-[28px] lg:text-[32px] font-bold leading-[1.26] tracking-[-0.02em]',
-    backing: 'text-[15px] sm:text-[17px] font-medium leading-[1.32]',
-    backingOnly: 'text-[17px] sm:text-[19px] font-medium leading-[1.36]',
+    rowPad: 'pb-3.5 sm:pb-4.5',
+    main: 'text-[clamp(1.25rem,2.05vw,1.72rem)] font-semibold leading-[1.28] tracking-[-0.018em]',
+    backing: 'text-[clamp(0.92rem,1.25vw,1.08rem)] font-medium leading-[1.32]',
+    backingOnly: 'text-[clamp(1rem,1.45vw,1.2rem)] font-medium leading-[1.36]',
   },
   large: {
-    rowPad: 'pb-6 sm:pb-7',
-    main: 'text-[28px] sm:text-[34px] lg:text-[40px] font-bold leading-[1.2] tracking-[-0.025em]',
-    backing: 'text-[17px] sm:text-[20px] font-medium leading-[1.3]',
-    backingOnly: 'text-[19px] sm:text-[22px] font-medium leading-[1.34]',
+    rowPad: 'pb-4.5 sm:pb-5.5',
+    main: 'text-[clamp(1.5rem,2.5vw,2.15rem)] font-bold leading-[1.22] tracking-[-0.022em]',
+    backing: 'text-[clamp(1.02rem,1.4vw,1.2rem)] font-medium leading-[1.3]',
+    backingOnly: 'text-[clamp(1.12rem,1.65vw,1.36rem)] font-medium leading-[1.34]',
   },
 };
+
+const FONT_MODE_STORAGE_KEY = 'heaven_lyric_font_mode';
+const FONT_CLASS_MAP = {
+  modern: 'lyric-font-modern',
+  bold: 'lyric-font-bold',
+  serif: 'lyric-font-serif',
+} as const;
 
 // Ultra-viscous heavy-spring GPU transition & 0.30s pre-roll offset
 const HEAVY_SPRING_TRANSITION = 'transform 1250ms cubic-bezier(0.38, 0.02, 0.15, 1)';
@@ -135,8 +169,13 @@ const stripBackingParensWords = (words: LyricWord[]): LyricWord[] =>
     })
     .filter((w) => w.text.length > 0);
 
-const sanitizeBackingVocals = (data: LyricsResponse): LyricsResponse => {
-  const sanitizedLines = (data.lines || []).map((line) => {
+const sanitizeBackingVocals = (
+  data: LyricsResponse,
+  trackTitle?: string,
+  trackArtist?: string
+): LyricsResponse => {
+  const cleanedRaw = stripLyricsMetadataHeader(data.lines || [], trackTitle, trackArtist);
+  const sanitizedLines = cleanedRaw.map((line) => {
     if (line.isBackingOnly) {
       return {
         ...line,
@@ -344,47 +383,167 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
   isVisible,
   isActiveView,
   batterySaver,
-  chromeVisible = true,
+  chromeVisible: _chromeVisible = true,
   performanceTier = 'high',
   lyricSize = 'medium',
   neonGlow = true,
   onSeek,
   onDetectExplicit,
+  translationMode: controlledTranslationMode,
+  onChangeTranslationMode,
+  karaokeMode: controlledKaraokeMode,
+  onChangeKaraokeMode,
+  fontMode: controlledFontMode,
+  onChangeFontMode,
+  syncOffsetSec: controlledSyncOffsetSec,
+  onChangeSyncOffsetSec,
+  altIndex: controlledAltIndex,
+  onChangeAltIndex,
+  customSearchQuery: controlledCustomSearchQuery,
+  onChangeCustomSearchQuery,
+  isSearchOpen: controlledIsSearchOpen,
+  onSetIsSearchOpen,
+  lyricsHidden: controlledLyricsHidden,
+  onSetLyricsHidden,
+  onMetaChange,
 }) => {
   const { lang } = useI18n();
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [activeLineIdx, setActiveLineIdx] = useState<number>(-1);
+  const [lockedLineIdx, setLockedLineIdx] = useState<number>(-1);
   const [isManualScroll, setIsManualScroll] = useState(false);
+  const lockedLineRef = useRef(-1);
 
-  const [translationMode, setTranslationMode] = useState<TranslationTarget>('off');
-  const [karaokeMode, setKaraokeMode] = useState<'off' | KaraokeScript>('off');
+  const [innerTranslationMode, setInnerTranslationMode] = useState<TranslationTarget>('off');
+  const [innerKaraokeMode, setInnerKaraokeMode] = useState<'off' | KaraokeScript>('off');
+  const [innerFontMode, setInnerFontMode] = useState<LyricFontMode>(() => {
+    try {
+      const saved = localStorage.getItem(FONT_MODE_STORAGE_KEY);
+      if (saved === 'auto' || saved === 'modern' || saved === 'bold' || saved === 'serif') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'auto';
+  });
+
+  const translationMode = controlledTranslationMode ?? innerTranslationMode;
+  const setTranslationMode = useCallback(
+    (next: TranslationTarget | ((prev: TranslationTarget) => TranslationTarget)) => {
+      const resolved = typeof next === 'function' ? next(translationMode) : next;
+      setInnerTranslationMode(resolved);
+      onChangeTranslationMode?.(resolved);
+    },
+    [translationMode, onChangeTranslationMode]
+  );
+
+  const karaokeMode = controlledKaraokeMode ?? innerKaraokeMode;
+  const setKaraokeMode = useCallback(
+    (next: 'off' | KaraokeScript) => {
+      setInnerKaraokeMode(next);
+      onChangeKaraokeMode?.(next);
+    },
+    [onChangeKaraokeMode]
+  );
+
+  const fontMode = controlledFontMode ?? innerFontMode;
+  const setFontMode = useCallback(
+    (next: LyricFontMode) => {
+      setInnerFontMode(next);
+      onChangeFontMode?.(next);
+    },
+    [onChangeFontMode]
+  );
+
   const [translationsTh, setTranslationsTh] = useState<Record<number, string>>({});
   const [translationsEn, setTranslationsEn] = useState<Record<number, string>>({});
   const [isTranslating, setIsTranslating] = useState(false);
   const translationCacheRef = useRef<Map<string, Record<number, string>>>(new Map());
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(FONT_MODE_STORAGE_KEY, fontMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [fontMode]);
+
+  const resolvedFontPreset = useMemo(
+    () => resolveLyricFontPreset(track?.genre, fontMode),
+    [track?.genre, fontMode]
+  );
+  const activeLyricFontClass = FONT_CLASS_MAP[resolvedFontPreset];
+
   // Sync Calibration, Source Switching & Mismatch Recovery State
-  const [syncOffsetSec, setSyncOffsetSec] = useState<number>(0);
-  const syncOffsetRef = useRef<number>(0);
+  const [innerSyncOffsetSec, setInnerSyncOffsetSec] = useState<number>(0);
+  const syncOffsetSec = controlledSyncOffsetSec ?? innerSyncOffsetSec;
+  const setSyncOffsetSec = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      const resolved = typeof next === 'function' ? next(syncOffsetSec) : next;
+      setInnerSyncOffsetSec(resolved);
+      onChangeSyncOffsetSec?.(resolved);
+    },
+    [syncOffsetSec, onChangeSyncOffsetSec]
+  );
+  const syncOffsetRef = useRef<number>(syncOffsetSec);
   syncOffsetRef.current = syncOffsetSec;
-  const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
-  const [altIndex, setAltIndex] = useState<number>(0);
-  const [customSearchQuery, setCustomSearchQuery] = useState<string>('');
+
+  const [innerAltIndex, setInnerAltIndex] = useState<number>(0);
+  const altIndex = controlledAltIndex ?? innerAltIndex;
+  const setAltIndex = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      const resolved = typeof next === 'function' ? next(altIndex) : next;
+      setInnerAltIndex(resolved);
+      onChangeAltIndex?.(resolved);
+    },
+    [altIndex, onChangeAltIndex]
+  );
+
+  const [innerCustomSearchQuery, setInnerCustomSearchQuery] = useState<string>('');
+  const customSearchQuery = controlledCustomSearchQuery ?? innerCustomSearchQuery;
+  const setCustomSearchQuery = useCallback(
+    (next: string) => {
+      setInnerCustomSearchQuery(next);
+      onChangeCustomSearchQuery?.(next);
+    },
+    [onChangeCustomSearchQuery]
+  );
+
   const [searchDraft, setSearchDraft] = useState<string>('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [lyricsHidden, setLyricsHidden] = useState(false);
+  const [innerIsSearchOpen, setInnerIsSearchOpen] = useState(false);
+  const isSearchOpen = controlledIsSearchOpen ?? innerIsSearchOpen;
+  const setIsSearchOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(isSearchOpen) : next;
+      setInnerIsSearchOpen(resolved);
+      onSetIsSearchOpen?.(resolved);
+    },
+    [isSearchOpen, onSetIsSearchOpen]
+  );
+
+  const [innerLyricsHidden, setInnerLyricsHidden] = useState(false);
+  const lyricsHidden = controlledLyricsHidden ?? innerLyricsHidden;
+  const setLyricsHidden = useCallback(
+    (next: boolean) => {
+      setInnerLyricsHidden(next);
+      onSetLyricsHidden?.(next);
+    },
+    [onSetLyricsHidden]
+  );
+
   const [mismatchDismissed, setMismatchDismissed] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const dotWrapRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const backingOnlyWrapRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const backingBoxRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const wordRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
-  const dotGroupRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
-  const dotRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
+  const lockBoxRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const lockEmojiRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
+  const lockTextRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
 
   const lyricsRef = useRef<LyricsResponse | null>(null);
   lyricsRef.current = lyrics;
@@ -431,7 +590,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     [applyRowTransform]
   );
 
-  // Account for any collapsing instrumental rows above lineIdx so the line pulls up seamlessly without overshooting
+  // Account for any collapsing backing-only rows above lineIdx so the line pulls up seamlessly without overshooting
   const computeLineTargetY = useCallback(
     (lineIdx: number): number => {
       const container = containerRef.current;
@@ -440,16 +599,10 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       if (!container || !list || !row) return 0;
 
       let transientCollapsedAbove = 0;
-      const lines = lyricsRef.current?.lines;
-      if (lines) {
+      const lines = displayLinesRef.current;
+      if (lines.length) {
         for (let j = 0; j < lineIdx; j++) {
-          if (lines[j].isInstrumental) {
-            const wrap = dotWrapRefs.current.get(j);
-            const h = rowRefs.current.get(j)?.offsetHeight || 0;
-            if (wrap && wrap.dataset.open !== '1' && h > 0) {
-              transientCollapsedAbove += h;
-            }
-          } else if (lines[j].isBackingOnly) {
+          if (lines[j]?.isBackingOnly) {
             const wrap = backingOnlyWrapRefs.current.get(j);
             const h = rowRefs.current.get(j)?.offsetHeight || 0;
             if (wrap && wrap.dataset.open !== '1' && h > 0) {
@@ -586,32 +739,30 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
   onDetectExplicitRef.current = onDetectExplicit;
   const trackIdentityKey = track ? `${track.id}::${track.title}::${track.artist}` : '';
 
+  const lastTrackKeyRef = useRef(trackIdentityKey);
+
   // Reset per-track overrides when switching to a different track
   useEffect(() => {
+    lastTrackKeyRef.current = trackIdentityKey;
     setAltIndex(0);
     setCustomSearchQuery('');
     setSearchDraft('');
     setIsSearchOpen(false);
     setLyricsHidden(false);
     setMismatchDismissed(false);
+    lockedLineRef.current = -1;
+    setLockedLineIdx(-1);
     const savedOffset = track?.id ? readStoredLyricOffset(track.id) : 0;
     setSyncOffsetSec(savedOffset);
     syncOffsetRef.current = savedOffset;
   }, [trackIdentityKey, track?.id]);
 
-  const adjustOffset = useCallback(
-    (delta: number) => {
-      setSyncOffsetSec((prev) => {
-        const next = delta === 0 ? 0 : Math.max(-12, Math.min(12, Number((prev + delta).toFixed(2))));
-        syncOffsetRef.current = next;
-        if (trackRef.current?.id) {
-          writeStoredLyricOffset(trackRef.current.id, next);
-        }
-        return next;
-      });
-    },
-    []
-  );
+  // Keep per-track stored offset synchronized whenever external controls adjust syncOffsetSec
+  useEffect(() => {
+    if (track?.id && lastTrackKeyRef.current === trackIdentityKey) {
+      writeStoredLyricOffset(track.id, stepSyncOffset(syncOffsetSec, 0, -12, 12));
+    }
+  }, [syncOffsetSec, track?.id, trackIdentityKey]);
 
   // Load lyrics for current track (including alt source / custom query) & reset scroll state
   useEffect(() => {
@@ -630,6 +781,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     if (!currentTrack || !trackIdentityKey) {
       setLyrics(null);
       setActiveLineIdx(-1);
+      setLockedLineIdx(-1);
+      lockedLineRef.current = -1;
       activeLineRef.current = -1;
       scrollLineRef.current = -1;
       return;
@@ -638,15 +791,17 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     let cancelled = false;
     setIsLoading(true);
     setActiveLineIdx(-1);
+    setLockedLineIdx(-1);
+    lockedLineRef.current = -1;
     activeLineRef.current = -1;
     scrollLineRef.current = -1;
     wordRefs.current.clear();
     rowRefs.current.clear();
-    dotWrapRefs.current.clear();
     backingOnlyWrapRefs.current.clear();
     backingBoxRefs.current.clear();
-    dotGroupRefs.current.clear();
-    dotRefs.current.clear();
+    lockBoxRefs.current.clear();
+    lockEmojiRefs.current.clear();
+    lockTextRefs.current.clear();
 
     (async () => {
       try {
@@ -696,9 +851,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
           throw new Error('No lyrics available');
         }
 
-        const data = sanitizeBackingVocals(rawData);
+        const data = sanitizeBackingVocals(rawData, currentTrack.title, currentTrack.artist);
         if (!cancelled) {
-          lineCountRef.current = data.lines?.length || 0;
           setTranslationsTh({});
           setTranslationsEn({});
           setLyrics(data);
@@ -708,7 +862,6 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
         }
       } catch {
         if (!cancelled) {
-          lineCountRef.current = 0;
           setLyrics({ mode: 'none', source: 'none', lines: [] });
         }
       } finally {
@@ -728,23 +881,97 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     };
   }, []);
 
-  const detectedLang: DetectedLyricLang = useMemo(() => {
-    if (!lyrics?.lines?.length) return 'other';
-    if (lyrics.detectedLang && lyrics.detectedLang !== 'other') {
-      return lyrics.detectedLang;
+  // Build vocal-only display lines (no dot/note rows) and attach pre-vocal / interlude wait-lock windows
+  const { displayLines, waitWindows } = useMemo(() => {
+    const outLines: LyricLine[] = [];
+    const windows = new Map<number, { waitStart: number; unlockAt: number }>();
+    const raw = lyrics?.lines || [];
+    const timed = lyrics?.mode === 'word' || lyrics?.mode === 'line';
+
+    let prevVocalEnd = 0;
+    let hadInstrumentalGap = false;
+    let gapStart = 0;
+
+    for (let i = 0; i < raw.length; i++) {
+      const line = raw[i];
+      if (line.isInstrumental) {
+        if (!hadInstrumentalGap) {
+          gapStart = Math.max(prevVocalEnd, line.start);
+        }
+        hadInstrumentalGap = true;
+        continue;
+      }
+
+      const displayIdx = outLines.length;
+      if (timed && !line.isBackingOnly) {
+        if (displayIdx === 0 && line.start > 0.45) {
+          windows.set(displayIdx, { waitStart: 0, unlockAt: line.start });
+        } else if (hadInstrumentalGap || (prevVocalEnd > 0 && line.start - prevVocalEnd >= 2.4)) {
+          const wStart = hadInstrumentalGap ? Math.min(gapStart, prevVocalEnd || gapStart) : prevVocalEnd;
+          if (line.start - wStart >= 1.8) {
+            windows.set(displayIdx, { waitStart: wStart, unlockAt: line.start });
+          }
+        }
+      }
+
+      if (!line.isBackingOnly) {
+        prevVocalEnd = Math.max(prevVocalEnd, line.end);
+        hadInstrumentalGap = false;
+      }
+      outLines.push(line);
     }
-    return detectLyricLanguage(lyrics.lines);
+
+    return { displayLines: outLines, waitWindows: windows };
   }, [lyrics]);
 
+  const displayLinesRef = useRef<LyricLine[]>([]);
+  displayLinesRef.current = displayLines;
+  lineCountRef.current = displayLines.length;
+
+  const waitWindowsRef = useRef<Map<number, { waitStart: number; unlockAt: number }>>(new Map());
+  waitWindowsRef.current = waitWindows;
+
+  const detectedLang: DetectedLyricLang = useMemo(() => {
+    if (!displayLines.length) return 'other';
+    if (lyrics?.detectedLang && lyrics.detectedLang !== 'other') {
+      return lyrics.detectedLang;
+    }
+    return detectLyricLanguage(displayLines);
+  }, [lyrics?.detectedLang, displayLines]);
+
   const supportsKaraoke = useMemo(() => {
-    if (!lyrics?.lines?.length) return false;
+    if (!displayLines.length) return false;
     if (detectedLang === 'ko' || detectedLang === 'ja') return true;
-    return lyrics.lines.some((l) => !l.isInstrumental && hasCJKOrHangul(l.text));
-  }, [lyrics, detectedLang]);
+    return displayLines.some((l) => hasCJKOrHangul(l.text));
+  }, [displayLines, detectedLang]);
+
+  const hasDurationMismatchMeta = useMemo(() => {
+    if (!displayLines.length) return false;
+    const timed = lyrics?.mode === 'word' || lyrics?.mode === 'line';
+    if (!timed) return false;
+    const lastEnd = displayLines[displayLines.length - 1].end;
+    const trackDur = track?.duration || audioRef.current?.duration || 0;
+    return (
+      trackDur > 40 &&
+      lastEnd > 0 &&
+      (Math.abs(lastEnd - trackDur) > 42 || lastEnd > trackDur + 18)
+    );
+  }, [lyrics?.mode, displayLines, track?.duration, audioRef]);
+
+  useEffect(() => {
+    onMetaChange?.({
+      source: lyrics?.source || 'none',
+      mode: lyrics?.mode || 'none',
+      detectedLang,
+      supportsKaraoke,
+      isTranslating,
+      hasDurationMismatch: hasDurationMismatchMeta,
+    });
+  }, [lyrics?.source, lyrics?.mode, detectedLang, supportsKaraoke, isTranslating, hasDurationMismatchMeta, onMetaChange]);
 
   // Normalize translation mode if switching to an English track from EN/EN+TH mode
   useEffect(() => {
-    if (!lyrics?.lines?.length) return;
+    if (!displayLines.length) return;
     if (detectedLang === 'en') {
       if (translationMode === 'both') setTranslationMode('th');
       else if (translationMode === 'en') setTranslationMode('off');
@@ -752,14 +979,14 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     if (!supportsKaraoke && karaokeMode !== 'off') {
       setKaraokeMode('off');
     }
-  }, [lyrics, detectedLang, supportsKaraoke, translationMode, karaokeMode]);
+  }, [displayLines.length, detectedLang, supportsKaraoke, translationMode, karaokeMode, setTranslationMode, setKaraokeMode]);
 
   // Fetch & cache translations cleanly on demand
   useEffect(() => {
     const currentTrack = trackRef.current;
-    if (!lyrics?.lines?.length || translationMode === 'off' || !currentTrack || !trackIdentityKey) return;
+    if (!displayLines.length || translationMode === 'off' || !currentTrack || !trackIdentityKey) return;
 
-    const lines = lyrics.lines;
+    const lines = displayLines;
     const targets: Array<'th' | 'en'> = [];
     if (translationMode === 'th' || translationMode === 'both') targets.push('th');
     if ((translationMode === 'en' || translationMode === 'both') && detectedLang !== 'en') {
@@ -770,7 +997,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     const vocalIndices: number[] = [];
     const vocalTexts: string[] = [];
     lines.forEach((line, idx) => {
-      if (!line.isInstrumental && line.text.trim()) {
+      if (line.text.trim()) {
         vocalIndices.push(idx);
         vocalTexts.push(line.text.trim());
       }
@@ -841,7 +1068,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
 
   // Re-center cleanly when lyrics load, font size changes, translation/karaoke toggles, or viewport resizes
   useEffect(() => {
-    if (!isActiveView || !lyrics?.lines.length) return;
+    if (!isActiveView || !displayLines.length) return;
     if (isManualModeRef.current) return;
 
     const idx =
@@ -866,7 +1093,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     ro.observe(container);
     return () => ro.disconnect();
   }, [
-    lyrics,
+    displayLines,
     lyricSize,
     isActiveView,
     translationMode,
@@ -877,12 +1104,13 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     applyAllRowsImmediate,
   ]);
 
-  // Word sweep + subtle lift + dynamic dot/backing reveals + cascade scroll timing loop
+  // Word sweep + pre-vocal red lock countdown overlay + cascade scroll timing loop
   useEffect(() => {
-    if (!lyrics || (lyrics.mode !== 'word' && lyrics.mode !== 'line') || !lyrics.lines.length) return;
+    if (!lyrics || (lyrics.mode !== 'word' && lyrics.mode !== 'line') || !displayLines.length) return;
     if (!isVisible || !isActiveView) return;
 
-    const lines = lyrics.lines;
+    const lines = displayLines;
+    const lockMap = waitWindows;
 
     const findLineAtTime = (timeSec: number): number => {
       let lo = 0;
@@ -919,154 +1147,87 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     const syncDynamicReveals = (t: number) => {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        if (line.isInstrumental) {
-          // Keep dots mounted & row open through the smooth shrink-out exit window (~0.55s)
-          const exitGraceSec = batterySaver ? 0 : 0.14;
-          const showDots = t >= line.start && t < line.end + exitGraceSec;
-          setCollapsibleOpen(dotWrapRefs.current.get(i), showDots, false);
-        } else {
-          if (line.isBackingOnly) {
-            // Do not display standalone backing line ahead of its timestamp
-            setCollapsibleOpen(backingOnlyWrapRefs.current.get(i), t >= line.start, true);
-          }
-          if (line.backingText) {
-            const backingStart = line.backingWords?.[0]?.start ?? line.start;
-            // Do not display attached backing/overlapping vocal ahead of its timestamp
-            setCollapsibleOpen(backingBoxRefs.current.get(i), t >= backingStart, true);
-          }
+        if (line.isBackingOnly) {
+          setCollapsibleOpen(backingOnlyWrapRefs.current.get(i), t >= line.start, true);
+        }
+        if (line.backingText) {
+          const backingStart = line.backingWords?.[0]?.start ?? line.start;
+          setCollapsibleOpen(backingBoxRefs.current.get(i), t >= backingStart, true);
         }
       }
     };
 
-    const applyInstrumentalDots = (
-      lineIdx: number,
-      line: LyricLine,
-      t: number,
-      mode: 'active' | 'past' | 'future'
-    ) => {
-      const group = dotGroupRefs.current.get(lineIdx);
-      const d0 = dotRefs.current.get(`${lineIdx}:0`);
-      const d1 = dotRefs.current.get(`${lineIdx}:1`);
-      const d2 = dotRefs.current.get(`${lineIdx}:2`);
-      const dots = [d0, d1, d2];
-      if (!group) return;
+    const syncWaitLockOverlays = (t: number): number => {
+      let currentLockedIdx = -1;
+      const unlockDuration = batterySaver ? 0.15 : 0.52;
 
-      if (batterySaver) {
-        group.style.opacity = mode === 'past' ? '0' : '1';
-        group.style.transform =
-          mode === 'past' ? 'translate3d(0, 0, 0) scale(0)' : 'translate3d(0, 0, 0) scale(1)';
-        dots.forEach((dot) => {
-          if (dot) {
-            dot.style.opacity = mode === 'active' ? '0.9' : '0.45';
-            dot.style.transform = 'scale(1)';
+      lockMap.forEach((win, idx) => {
+        const box = lockBoxRefs.current.get(idx);
+        const emoji = lockEmojiRefs.current.get(idx);
+        const textSpan = lockTextRefs.current.get(idx);
+        const unlockEdge = win.unlockAt - 0.04;
+
+        if (t >= win.waitStart && t < unlockEdge) {
+          currentLockedIdx = idx;
+          const span = Math.max(0.25, unlockEdge - win.waitStart);
+          const p = clamp01((t - win.waitStart) / span);
+          const easedGlow = Math.pow(p, 1.35);
+
+          if (box) {
+            box.dataset.lockState = 'locked';
+            box.style.opacity = '1';
+            box.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            box.style.boxShadow = `0 0 ${(6 + easedGlow * 14).toFixed(1)}px rgba(239, 68, 68, ${(0.18 + easedGlow * 0.38).toFixed(2)})`;
           }
-        });
-        return;
-      }
+          if (emoji) {
+            if (emoji.textContent !== '🔒') emoji.textContent = '🔒';
+            emoji.style.opacity = '1';
+            emoji.style.transform = 'translate3d(0, 0, 0) rotate(-14deg) scale(1)';
+          }
+          if (textSpan) {
+            textSpan.style.filter = 'none';
+            textSpan.style.opacity = '0.84';
+          }
+        } else if (t >= unlockEdge && t < unlockEdge + unlockDuration) {
+          const u = clamp01((t - unlockEdge) / unlockDuration);
+          const fadeOut = 1 - smoothstep01((u - 0.18) / 0.82);
+          const emojiFade = 1 - smoothstep01((u - 0.28) / 0.72);
+          const emojiPop = 1 + 0.26 * Math.sin(u * Math.PI);
 
-      if (mode === 'past') {
-        // Only snap fully hidden after the smooth shrink-out grace window finishes
-        const exitSpan = 0.14;
-        const pastElapsed = t - line.end;
-        if (pastElapsed >= 0 && pastElapsed < exitSpan) {
-          const tail = clamp01(pastElapsed / exitSpan);
-          const easeOut = 1 - Math.pow(1 - tail, 3);
-          const s = Math.max(0, 0.18 * (1 - easeOut));
-          const o = Math.max(0, 0.14 * (1 - easeOut));
-          group.style.opacity = o.toFixed(3);
-          group.style.transform = `translate3d(0, 0, 0) scale(${s.toFixed(3)})`;
-          dots.forEach((dot) => {
-            if (!dot) return;
-            dot.style.opacity = '1';
-            dot.style.transform = 'translate3d(0, 0, 0) scale(1)';
-          });
-          return;
-        }
-        group.style.opacity = '0';
-        group.style.transform = 'translate3d(0, 0, 0) scale(0)';
-        return;
-      }
-
-      if (mode === 'future') {
-        group.style.opacity = '1';
-        group.style.transform = 'translate3d(0, 0, 0) scale(1)';
-        dots.forEach((dot) => {
-          if (!dot) return;
-          dot.style.opacity = '0.26';
-          dot.style.transform = 'translate3d(0, 0, 0) scale(0.88)';
-        });
-        return;
-      }
-
-      // Smooth Apple Music interlude timing:
-      // 1) Progress fill phase: each dot brightens & expands continuously on GPU
-      // 2) Cue exit phase (last 0.45s - 0.60s before vocal): bounce up to scale(1.25)
-      //    with spring overshoot, then shrink smoothly to scale(0) & opacity 0.
-      const span = Math.max(1.2, line.end - line.start);
-      const cueDur = Math.min(0.60, Math.max(0.42, span * 0.16));
-      const fillEnd = Math.max(line.start + 0.45, line.end - cueDur);
-      const fillSpan = Math.max(0.45, fillEnd - line.start);
-
-      const springOutCubic = (x: number) => {
-        // Matches cubic-bezier(0.34, 1.56, 0.64, 1) feel for the pop-up peak
-        const c1 = 1.70158;
-        const c3 = c1 + 1;
-        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-      };
-
-      const smoothShrinkCubic = (x: number) => {
-        // Smooth deceleration matching cubic-bezier(0.4, 0, 0.2, 1)
-        return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
-      };
-
-      if (t < fillEnd) {
-        const fp = clamp01((t - line.start) / fillSpan);
-        const windows = [
-          smoothstep01((fp + 0.05) / 0.36),
-          smoothstep01((fp - 0.29) / 0.36),
-          smoothstep01((fp - 0.63) / 0.36),
-        ];
-
-        group.style.opacity = '1';
-        group.style.transform = `translate3d(0, 0, 0) scale(${(0.98 + fp * 0.04).toFixed(3)})`;
-
-        dots.forEach((dot, i) => {
-          if (!dot) return;
-          const p = windows[i];
-          const dotOpacity = 0.26 + p * 0.74;
-          const dotScale = 0.88 + p * 0.22;
-          const dotLiftY = -1.5 * p;
-          dot.style.opacity = dotOpacity.toFixed(3);
-          dot.style.transform = `translate3d(0, ${dotLiftY.toFixed(2)}px, 0) scale(${dotScale.toFixed(3)})`;
-        });
-      } else {
-        const cp = clamp01((t - fillEnd) / cueDur);
-        let groupScale = 1;
-        let groupOpacity = 1;
-
-        if (cp < 0.38) {
-          // Spring expansion smoothly up to peak scale(1.25)
-          const k = cp / 0.38;
-          const sprung = springOutCubic(k);
-          groupScale = Math.min(1.28, 1.02 + 0.23 * sprung);
-          groupOpacity = 1;
+          if (box) {
+            box.dataset.lockState = 'unlocking';
+            box.style.opacity = fadeOut.toFixed(3);
+            box.style.transform = `translate3d(0, 0, 0) scale(${(1 - 0.08 * u).toFixed(4)})`;
+            box.style.boxShadow = `0 0 ${(18 * fadeOut).toFixed(1)}px rgba(239, 68, 68, ${(0.42 * fadeOut).toFixed(2)})`;
+          }
+          if (emoji) {
+            if (emoji.textContent !== '🔓') emoji.textContent = '🔓';
+            emoji.style.opacity = emojiFade.toFixed(3);
+            emoji.style.transform = `translate3d(0, ${(-u * 6).toFixed(1)}px, 0) rotate(${(-14 + u * 22).toFixed(1)}deg) scale(${emojiPop.toFixed(3)})`;
+          }
+          if (textSpan) {
+            textSpan.style.filter = 'none';
+            textSpan.style.opacity = (0.84 + 0.16 * Math.min(1, u * 2.4)).toFixed(3);
+          }
         } else {
-          // Smooth shrink-out to near-zero (final tail finishes in exit grace window)
-          const k = (cp - 0.38) / 0.62;
-          const eased = smoothShrinkCubic(k);
-          groupScale = Math.max(0.18 * (1 - k * 0.1), 1.25 * (1 - eased * 0.92));
-          groupOpacity = clamp01(1 - Math.pow(eased, 1.35));
+          if (box && box.dataset.lockState !== 'idle') {
+            box.dataset.lockState = 'idle';
+            box.style.opacity = '0';
+            box.style.transform = 'translate3d(0, 0, 0) scale(0.95)';
+            box.style.boxShadow = 'none';
+          }
+          if (emoji && emoji.textContent !== '🔒') {
+            emoji.textContent = '🔒';
+            emoji.style.transform = 'translate3d(0, 0, 0) rotate(-14deg) scale(1)';
+          }
+          if (textSpan && (textSpan.style.filter !== 'none' || textSpan.style.opacity !== '1')) {
+            textSpan.style.filter = 'none';
+            textSpan.style.opacity = '1';
+          }
         }
+      });
 
-        group.style.opacity = groupOpacity.toFixed(3);
-        group.style.transform = `translate3d(0, 0, 0) scale(${groupScale.toFixed(3)})`;
-
-        dots.forEach((dot) => {
-          if (!dot) return;
-          dot.style.opacity = '1';
-          dot.style.transform = 'translate3d(0, -1px, 0) scale(1.06)';
-        });
-      }
+      return currentLockedIdx;
     };
 
     const trackLineSyncedFallback = isTrackLineSyncedFallback(lyrics);
@@ -1151,14 +1312,18 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       const rawT = baseTime > 0 ? baseTime : 0;
       const latencyOffset = audioEl && !audioEl.paused ? AUDIO_OUTPUT_LATENCY_SEC : 0;
       const t = rawT > latencyOffset ? rawT - latencyOffset : 0;
-      // Pre-roll offset (+0.30s) so heavy-spring scroll & tilt begin slightly ahead of vocal entry
       const preRollT = rawT + PRE_ROLL_SECONDS;
 
-      // Update collapsed/expanded state of wait dots & timestamp-gated backing vocals first
+      // Update timestamp-gated backing vocals & Red Wait Lock Countdown Overlays
       syncDynamicReveals(t);
+      const nextLockedIdx = syncWaitLockOverlays(t);
+      if (nextLockedIdx !== lockedLineRef.current) {
+        lockedLineRef.current = nextLockedIdx;
+        setLockedLineIdx(nextLockedIdx);
+      }
 
       const found = findLineAtTime(preRollT);
-      const scrollTargetIdx = Math.max(0, found);
+      const scrollTargetIdx = nextLockedIdx >= 0 ? nextLockedIdx : Math.max(0, found);
 
       if (scrollTargetIdx !== scrollLineRef.current) {
         const prevScroll = scrollLineRef.current;
@@ -1173,12 +1338,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
           const prevLine = lines[prevIdx];
           const prevMode = found > prevIdx || t >= prevLine.end ? 'past' : 'future';
           settledPastLines.delete(prevIdx);
-          if (prevLine.isInstrumental) {
-            applyInstrumentalDots(prevIdx, prevLine, t, prevMode);
-          } else {
-            applyLineWordState(prevLine.words, `m:${prevIdx}`, t, prevMode);
-            applyLineWordState(prevLine.backingWords, `b:${prevIdx}`, t, prevMode);
-          }
+          applyLineWordState(prevLine.words, `m:${prevIdx}`, t, prevMode);
+          applyLineWordState(prevLine.backingWords, `b:${prevIdx}`, t, prevMode);
         }
 
         if (Math.abs(found - prevIdx) > 1) {
@@ -1186,12 +1347,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
           for (let i = 0; i < lines.length; i++) {
             const m = i < found ? 'past' : i > found ? 'future' : 'active';
             if (m !== 'active') {
-              if (lines[i].isInstrumental) {
-                applyInstrumentalDots(i, lines[i], t, m);
-              } else {
-                applyLineWordState(lines[i].words, `m:${i}`, t, m);
-                applyLineWordState(lines[i].backingWords, `b:${i}`, t, m);
-              }
+              applyLineWordState(lines[i].words, `m:${i}`, t, m);
+              applyLineWordState(lines[i].backingWords, `b:${i}`, t, m);
             }
           }
         }
@@ -1203,21 +1360,17 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       if (found >= 0) {
         const line = lines[found];
         settledPastLines.delete(found);
-        if (line.isInstrumental) {
-          applyInstrumentalDots(found, line, t, 'active');
-        } else if (!batterySaver && lyrics.mode === 'word') {
+        if (!batterySaver && lyrics.mode === 'word') {
           applyLineWordState(line.words, `m:${found}`, t, 'active');
           applyLineWordState(line.backingWords, `b:${found}`, t, 'active');
         }
 
-        // Smoothly finish neon fade-out on recently-ended lines and guarantee a clean final settle
         if (!batterySaver && lyrics.mode === 'word') {
           const settleCutoff = 0.75;
           for (let back = 1; back <= 3; back++) {
             const pIdx = found - back;
             if (pIdx < 0) break;
             const pastLine = lines[pIdx];
-            if (pastLine.isInstrumental) continue;
             if (t <= pastLine.end + settleCutoff) {
               settledPastLines.delete(pIdx);
               applyLineWordState(pastLine.words, `m:${pIdx}`, t, 'past');
@@ -1266,7 +1419,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
       cancelAnimationFrame(rafId);
       audioEl?.removeEventListener('seeked', syncFrame);
     };
-  }, [lyrics, isPlaying, isVisible, isActiveView, batterySaver, performanceTier, audioRef, triggerCascadeToLine]);
+  }, [lyrics, displayLines, waitWindows, isPlaying, isVisible, isActiveView, batterySaver, performanceTier, audioRef, triggerCascadeToLine]);
 
   if (isLoading) {
     return (
@@ -1352,7 +1505,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
   const useSweepClass = lyrics.mode === 'word' && !batterySaver;
   const sizeSpec = LYRIC_SIZE_CLASSES[lyricSize];
 
-  const vocalLines = lyrics.lines.filter((l) => !l.isInstrumental);
+  const vocalLines = displayLines;
   const lastVocalEnd = vocalLines.length ? vocalLines[vocalLines.length - 1].end : 0;
   const trackDur = track?.duration || audioRef.current?.duration || 0;
   const hasDurationMismatch =
@@ -1442,283 +1595,96 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     );
   };
 
-  const isCjkOrKo = detectedLang === 'ko' || detectedLang === 'ja';
-  const showTranslateControls = detectedLang !== 'th';
-
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
-      {/* Compact Lyrics Translation, Karaoke & Sync Calibration Bar (auto-hides when idle) */}
-      <div
-        className={`relative z-10 flex shrink-0 flex-col gap-1.5 px-3 sm:px-5 pb-2 pt-0.5 ${
-          chromeVisible || isCalibrationOpen || isSearchOpen || (hasDurationMismatch && !mismatchDismissed)
-            ? 'opacity-100 transition-opacity duration-300'
-            : 'opacity-0 pointer-events-none transition-opacity duration-500'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {showTranslateControls && (isCjkOrKo ? (
-              <div
-                role="group"
-                aria-label="Translation Mode"
-                className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.08] border border-white/[0.12] p-0.5 backdrop-blur-md"
-              >
-                <span className="inline-flex items-center gap-1 pl-2 pr-1 text-[11px] font-medium text-white/65">
-                  <Languages size={12} />
-                  <span>{lang === 'en' ? 'Translate' : 'แปล'}</span>
+      {/* Only surface compact Obsidian Matte mismatch alert or manual search bar when explicitly needed */}
+      {((hasDurationMismatch && !mismatchDismissed) || isSearchOpen) && (
+        <div className="relative z-10 flex shrink-0 flex-col gap-1.5 px-3 sm:px-5 pb-2 pt-0.5">
+          {hasDurationMismatch && !mismatchDismissed && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#121215] border border-amber-400/35 px-3 py-1.5 text-[11px] text-amber-100 shadow-lg">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle size={13} className="shrink-0 text-amber-300" />
+                <span className="truncate">
+                  {lang === 'en'
+                    ? 'Lyrics timing may belong to another edit/remix.'
+                    : 'ความยาวเนื้อเพลงอาจไม่ตรงกับเวอร์ชันเพลงที่กำลังเล่น'}
                 </span>
-                {(
-                  [
-                    { id: 'off', label: lang === 'en' ? 'Off' : 'ปิด' },
-                    { id: 'en', label: 'EN' },
-                    { id: 'th', label: 'TH' },
-                    { id: 'both', label: 'EN+TH' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setTranslationMode(opt.id)}
-                    className={`h-6 rounded-full px-2.5 text-[11px] font-semibold transition-colors ${
-                      translationMode === opt.id
-                        ? 'bg-white text-black'
-                        : 'text-white/75 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setTranslationMode((m) => (m === 'th' ? 'off' : 'th'))}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold backdrop-blur-md transition-colors ${
-                  translationMode === 'th'
-                    ? 'bg-white text-black border-white'
-                    : 'bg-white/[0.08] text-white/80 border-white/[0.14] hover:bg-white/[0.15]'
-                }`}
-              >
-                <Languages size={13} />
-                <span>{lang === 'en' ? 'Translate to Thai' : 'แปลไทย'}</span>
-              </button>
-            ))}
-
-            {supportsKaraoke && (
-              <div
-                role="group"
-                aria-label="Karaoke Reading Mode"
-                className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.08] border border-white/[0.12] p-0.5 backdrop-blur-md"
-              >
-                <span className="pl-2 pr-1 text-[11px] font-medium text-white/65">
-                  {lang === 'en' ? 'Reading' : 'คำอ่าน'}
-                </span>
-                {(
-                  [
-                    { id: 'off', label: lang === 'en' ? 'Off' : 'ปิด' },
-                    { id: 'romaji', label: 'Romaji' },
-                    { id: 'thai', label: lang === 'en' ? 'Thai' : 'ไทย' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setKaraokeMode(opt.id)}
-                    className={`h-6 rounded-full px-2.5 text-[11px] font-semibold transition-colors ${
-                      karaokeMode === opt.id
-                        ? 'bg-white text-black'
-                        : 'text-white/75 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAltIndex((a) => a + 1)}
+                  className="rounded-full bg-amber-400/20 px-2.5 py-0.5 font-semibold text-amber-100 hover:bg-amber-400/35 transition-colors"
+                >
+                  {lang === 'en' ? 'Switch Source' : 'สลับเนื้อเพลง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSearchOpen(true);
+                    setSearchDraft(track?.title || '');
+                  }}
+                  className="rounded-full bg-white/12 px-2.5 py-0.5 font-semibold text-white hover:bg-white/22 transition-colors"
+                >
+                  {lang === 'en' ? 'Search' : 'ค้นหาเอง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLyricsHidden(true)}
+                  className="rounded-full bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20 transition-colors"
+                >
+                  {lang === 'en' ? 'Hide' : 'ซ่อน'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMismatchDismissed(true)}
+                  className="px-1 text-white/60 hover:text-white"
+                  aria-label="Dismiss warning"
+                >
+                  ×
+                </button>
               </div>
-            )}
-
-            {isTranslating && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-white/60 pl-1">
-                <Loader2 size={12} className="animate-spin" />
-              </span>
-            )}
-          </div>
-
-          {/* Sync Calibration & Source Switcher Buttons */}
-          <div className="flex items-center gap-1.5 ml-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setIsCalibrationOpen((v) => !v);
-                setIsSearchOpen(false);
-              }}
-              aria-label={lang === 'en' ? 'Adjust Lyrics Timing' : 'ปรับจังหวะเนื้อเพลง'}
-              title={lang === 'en' ? 'Sync & Source Calibration' : 'ปรับเวลาซิงก์ / เปลี่ยนแหล่งเนื้อเพลง'}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold backdrop-blur-md transition-colors ${
-                isCalibrationOpen || Math.abs(syncOffsetSec) >= 0.05
-                  ? 'bg-white text-black border-white'
-                  : 'bg-white/[0.08] text-white/80 border-white/[0.14] hover:bg-white/[0.15]'
-              }`}
-            >
-              <SlidersHorizontal size={12} />
-              <span className="font-mono-tabular">
-                {Math.abs(syncOffsetSec) >= 0.05
-                  ? `${syncOffsetSec > 0 ? '+' : ''}${syncOffsetSec.toFixed(2)}s`
-                  : lang === 'en'
-                  ? 'Sync'
-                  : 'ซิงก์'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAltIndex((a) => a + 1)}
-              aria-label={lang === 'en' ? 'Switch Lyrics Version' : 'เปลี่ยนเวอร์ชันเนื้อเพลง'}
-              title={`${lang === 'en' ? 'Switch Lyrics Source' : 'สลับแหล่งเนื้อเพลง'} (${lyrics.source})`}
-              className="inline-flex h-7 items-center gap-1 rounded-full bg-white/[0.08] border border-white/[0.14] px-2.5 text-[11px] font-semibold text-white/80 hover:bg-white/[0.16] transition-colors"
-            >
-              <RefreshCw size={11} />
-              <span className="max-w-[78px] truncate">{lyrics.source}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mismatch Detection Banner */}
-        {hasDurationMismatch && !mismatchDismissed && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-500/15 border border-amber-400/30 px-3 py-1.5 text-[11px] text-amber-100">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <AlertTriangle size={13} className="shrink-0 text-amber-300" />
-              <span className="truncate">
-                {lang === 'en'
-                  ? 'Lyrics timing may belong to another edit/remix.'
-                  : 'ความยาวเนื้อเพลงอาจไม่ตรงกับเวอร์ชันเพลงที่กำลังเล่น'}
-              </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+          )}
+
+          {isSearchOpen && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (searchDraft.trim()) {
+                  setCustomSearchQuery(searchDraft.trim());
+                  setAltIndex(0);
+                  setIsSearchOpen(false);
+                }
+              }}
+              className="flex items-center gap-2 rounded-2xl bg-[#121215] border border-white/10 px-3 py-1.5 shadow-xl"
+            >
+              <Search size={13} className="text-white/50 shrink-0" />
+              <input
+                type="text"
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
+                placeholder={lang === 'en' ? 'Song title + artist...' : 'พิมพ์ชื่อเพลงหรือศิลปินที่ถูกต้อง...'}
+                className="h-7 flex-1 bg-transparent text-xs text-white placeholder:text-white/40 focus:outline-none"
+              />
               <button
-                type="button"
-                onClick={() => setAltIndex((a) => a + 1)}
-                className="rounded-full bg-amber-400/25 px-2.5 py-0.5 font-semibold text-amber-100 hover:bg-amber-400/40 transition-colors"
+                type="submit"
+                className="h-7 rounded-full bg-white text-black px-3 text-[11px] font-semibold hover:opacity-90"
               >
-                {lang === 'en' ? 'Switch Source' : 'สลับเนื้อเพลง'}
+                {lang === 'en' ? 'Search' : 'ค้นหา'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setIsSearchOpen(true);
-                  setSearchDraft(track?.title || '');
-                }}
-                className="rounded-full bg-white/15 px-2.5 py-0.5 font-semibold text-white hover:bg-white/25 transition-colors"
-              >
-                {lang === 'en' ? 'Search' : 'ค้นหาเอง'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLyricsHidden(true)}
-                className="rounded-full bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20 transition-colors"
-              >
-                {lang === 'en' ? 'Hide' : 'ซ่อน'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setMismatchDismissed(true)}
-                className="px-1 text-white/60 hover:text-white"
-                aria-label="Dismiss warning"
+                onClick={() => setIsSearchOpen(false)}
+                aria-label={lang === 'en' ? 'Close search' : 'ปิดการค้นหา'}
+                className="h-7 rounded-full px-2 text-xs text-white/60 hover:text-white"
               >
                 ×
               </button>
-            </div>
-          </div>
-        )}
-
-        {/* Expandable Timing Offset & Source Tools */}
-        {isCalibrationOpen && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-black/55 border border-white/12 px-3 py-2 backdrop-blur-md text-[11px] text-white">
-            <div className="flex items-center gap-1">
-              <span className="text-white/65 mr-1">
-                {lang === 'en' ? 'Timing:' : 'ปรับเวลา:'}
-              </span>
-              {([-0.5, -0.25, 0.25, 0.5] as const).map((step) => (
-                <button
-                  key={step}
-                  type="button"
-                  onClick={() => adjustOffset(step)}
-                  className="h-6 rounded-full bg-white/12 px-2 font-mono-tabular font-semibold hover:bg-white/22 transition-colors"
-                >
-                  {step > 0 ? `+${step}s` : `${step}s`}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => adjustOffset(0)}
-                aria-label="Reset lyrics offset"
-                title={lang === 'en' ? 'Reset to 0.0s' : 'รีเซ็ต 0.0s'}
-                className="inline-flex h-6 items-center gap-1 rounded-full bg-white/10 px-2 text-white/80 hover:bg-white/20 transition-colors"
-              >
-                <RotateCcw size={11} />
-                <span>0s</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSearchOpen((v) => !v);
-                  if (!searchDraft && track?.title) setSearchDraft(`${track.title} ${track.artist}`);
-                }}
-                className="inline-flex h-6 items-center gap-1 rounded-full bg-white/12 px-2.5 font-semibold hover:bg-white/22 transition-colors"
-              >
-                <Search size={11} />
-                <span>{lang === 'en' ? 'Custom Search' : 'ค้นหาเนื้ออื่น'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLyricsHidden(true)}
-                className="inline-flex h-6 items-center gap-1 rounded-full bg-white/10 px-2.5 text-white/80 hover:bg-white/20 transition-colors"
-              >
-                <EyeOff size={11} />
-                <span>{lang === 'en' ? 'Hide' : 'ซ่อน'}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Custom Lyrics Re-Search Bar */}
-        {isSearchOpen && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (searchDraft.trim()) {
-                setCustomSearchQuery(searchDraft.trim());
-                setAltIndex(0);
-                setIsSearchOpen(false);
-              }
-            }}
-            className="flex items-center gap-1.5 rounded-2xl bg-black/55 border border-white/12 px-2.5 py-1.5 backdrop-blur-md"
-          >
-            <input
-              type="text"
-              value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder={lang === 'en' ? 'Song title + artist...' : 'พิมพ์ชื่อเพลงหรือศิลปินที่ถูกต้อง...'}
-              className="h-7 flex-1 bg-transparent text-xs text-white placeholder:text-white/40 focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="h-7 rounded-full bg-white text-black px-3 text-[11px] font-semibold hover:opacity-90"
-            >
-              {lang === 'en' ? 'Search' : 'ค้นหา'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsSearchOpen(false)}
-              className="h-7 rounded-full px-2 text-xs text-white/60 hover:text-white"
-            >
-              ×
-            </button>
-          </form>
-        )}
-      </div>
+            </form>
+          )}
+        </div>
+      )}
 
       <div
         ref={containerRef}
@@ -1729,8 +1695,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
         onTouchEnd={handleTouchEnd}
         className="relative flex-1 min-h-0 w-full overflow-hidden px-2 sm:px-4"
         style={{
-          maskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 84%, transparent 100%)',
-          WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 84%, transparent 100%)',
+          maskImage: 'linear-gradient(to bottom, transparent 0%, black 15%, black 80%, transparent 100%)',
+          WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 15%, black 80%, transparent 100%)',
           touchAction: 'none',
         }}
       >
@@ -1742,107 +1708,38 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
               : 'pt-6 pb-24'
           }`}
         >
-        {lyrics.lines.map((line, idx) => {
+        {displayLines.map((line, idx) => {
+          const waitWin = waitWindows.get(idx);
           const isCurrent = isTimedMode && idx === activeLineIdx;
+          const isLocked = isTimedMode && idx === lockedLineIdx;
+          const anchorIdx = lockedLineIdx >= 0 ? lockedLineIdx : activeLineIdx;
           const isPast = isTimedMode && activeLineIdx >= 0 && idx < activeLineIdx;
-          const distance = activeLineIdx >= 0 ? Math.abs(idx - activeLineIdx) : 1;
+          const distance = anchorIdx >= 0 ? Math.abs(idx - anchorIdx) : 1;
 
           const restingOpacity =
             lyrics.mode === 'plain'
-              ? 0.85
-              : isCurrent
+              ? 0.88
+              : isCurrent || isLocked
               ? 1
-              : isPast && line.isInstrumental
-              ? 0
               : isManualScroll
-              ? 0.62
+              ? 0.68
               : distance === 1
-              ? 0.42
+              ? 0.48
               : distance === 2
-              ? 0.27
-              : 0.18;
+              ? 0.39
+              : 0.32;
 
           const lineScaleTransform = !isTimedMode
             ? 'translate3d(0, 0, 0) scale(1)'
             : isCurrent
-            ? 'translate3d(0, 0, 0) scale(1.03)'
-            : isPast
-            ? 'translate3d(0, 0, 0) scale(0.97)'
-            : 'translate3d(0, 0, 0) scale(0.98)';
+            ? 'translate3d(0, 0, 0) scale(1.015)'
+            : 'translate3d(0, 0, 0) scale(1)';
 
-          const topVisibleIdx = activeLineIdx >= 0 ? Math.max(0, activeLineIdx - 3) : 0;
+          const topVisibleIdx = anchorIdx >= 0 ? Math.max(0, anchorIdx - 3) : 0;
           const focusDelayMs =
-            !batterySaver && !isManualScroll && activeLineIdx >= 0
+            !batterySaver && !isManualScroll && anchorIdx >= 0
               ? Math.min(380, Math.max(0, idx - topVisibleIdx) * 55)
               : 0;
-
-          if (line.isInstrumental) {
-            return (
-              <div
-                key={`${idx}-${line.start}`}
-                ref={(el) => {
-                  if (el) rowRefs.current.set(idx, el);
-                  else rowRefs.current.delete(idx);
-                }}
-                className="will-change-transform"
-                style={{ transform: 'translate3d(0, 0px, 0)' }}
-              >
-                <div
-                  ref={(el) => {
-                    if (el) dotWrapRefs.current.set(idx, el);
-                    else dotWrapRefs.current.delete(idx);
-                  }}
-                  data-open="0"
-                  style={{
-                    display: 'grid',
-                    gridTemplateRows: '0fr',
-                    opacity: 0,
-                    transition: batterySaver
-                      ? 'none'
-                      : 'grid-template-rows 560ms cubic-bezier(0.4, 0, 0.2, 1), opacity 420ms cubic-bezier(0.4, 0, 0.2, 1)',
-                  }}
-                >
-                  <div className="overflow-hidden">
-                    <div className={sizeSpec.rowPad}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isTimedMode) {
-                            scrollLineRef.current = idx;
-                            resumeAutoScroll(idx);
-                            onSeek(line.start);
-                          }
-                        }}
-                        className="w-full text-left focus:outline-none rounded-xl pl-2 pr-5 sm:pr-7 py-1"
-                        style={{ pointerEvents: isPast ? 'none' : undefined }}
-                      >
-                        <span
-                          ref={(el) => {
-                            if (el) dotGroupRefs.current.set(idx, el);
-                            else dotGroupRefs.current.delete(idx);
-                          }}
-                          className="inline-flex h-8 sm:h-9 items-center gap-2.5 origin-left will-change-[transform,opacity]"
-                        >
-                          {[0, 1, 2].map((dotIdx) => (
-                            <span
-                              key={dotIdx}
-                              ref={(el) => {
-                                const key = `${idx}:${dotIdx}`;
-                                if (el) dotRefs.current.set(key, el);
-                                else dotRefs.current.delete(key);
-                              }}
-                              className="h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full bg-white will-change-[transform,opacity]"
-                              style={{ opacity: batterySaver ? 0.65 : 0.28 }}
-                            />
-                          ))}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          }
 
           if (line.isBackingOnly) {
             return (
@@ -1898,8 +1795,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                         }}
                       >
                         <span
-                          className={`font-display block ${sizeSpec.backingOnly} text-white/85 italic`}
-                          style={{ textWrap: 'balance' }}
+                          className={`${activeLyricFontClass} block ${sizeSpec.backingOnly} text-white/90 italic drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]`}
+                          style={{ textWrap: 'pretty' }}
                         >
                           {lyrics.mode === 'word' && line.words.length > 0
                             ? renderWords(line.words, idx, 'm')
@@ -1932,7 +1829,7 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                     onSeek(line.start);
                   }
                 }}
-                className="w-full text-left focus:outline-none rounded-xl pl-2 pr-5 sm:pr-7 py-1 will-change-[transform,opacity]"
+                className="relative w-full text-left focus:outline-none rounded-xl pl-2 pr-5 sm:pr-7 py-1.5 will-change-[transform,opacity]"
                 style={{
                   opacity: restingOpacity,
                   transform: lineScaleTransform,
@@ -1943,11 +1840,41 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                   transitionDelay: `${focusDelayMs}ms`,
                 }}
               >
+                {/* Pre-Vocal / Wait Lock Frame: Clean Transparent Red Border + Larger Tilted 🔒/🔓 */}
+                {waitWin && (
+                  <div
+                    ref={(el) => {
+                      if (el) lockBoxRefs.current.set(idx, el);
+                      else lockBoxRefs.current.delete(idx);
+                    }}
+                    aria-hidden="true"
+                    data-lock-state="idle"
+                    className="pointer-events-none absolute inset-x-0 -inset-y-1 z-20 rounded-2xl border-[1.5px] border-red-500/85 bg-transparent origin-center will-change-[transform,opacity]"
+                    style={{ opacity: 0, transform: 'translate3d(0, 0, 0) scale(0.95)' }}
+                  >
+                    {/* Top-Right Larger Tilted Lock Emoji (🔒 -> 🔓) */}
+                    <span
+                      ref={(el) => {
+                        if (el) lockEmojiRefs.current.set(idx, el);
+                        else lockEmojiRefs.current.delete(idx);
+                      }}
+                      className="absolute -top-3.5 right-2.5 select-none text-[24px] sm:text-[26px] leading-none drop-shadow-[0_2px_8px_rgba(0,0,0,0.65)] will-change-[transform,opacity]"
+                      style={{ transform: 'translate3d(0, 0, 0) rotate(-14deg) scale(1)' }}
+                    >
+                      🔒
+                    </span>
+                  </div>
+                )}
+
                 <span
-                  className={`font-display block ${sizeSpec.main} transition-colors duration-300 ${
-                    isCurrent && lyrics.mode === 'line' ? 'text-white drop-shadow-[0_2px_12px_rgba(255,255,255,0.28)]' : 'text-white'
-                  }`}
-                  style={{ textWrap: 'balance' }}
+                  ref={(el) => {
+                    if (waitWin) {
+                      if (el) lockTextRefs.current.set(idx, el);
+                      else lockTextRefs.current.delete(idx);
+                    }
+                  }}
+                  className={`${activeLyricFontClass} block ${sizeSpec.main} drop-shadow-[0_1px_4px_rgba(0,0,0,0.22)] transition-[filter,opacity,color] duration-300 text-white`}
+                  style={{ textWrap: 'pretty' }}
                 >
                   {lyrics.mode === 'word' && line.words.length > 0
                     ? renderWords(line.words, idx, 'm')
@@ -1990,8 +1917,8 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                   >
                     <div className="overflow-hidden">
                       <span
-                        className={`font-display pt-1 block ${sizeSpec.backing} text-white/75`}
-                        style={{ textWrap: 'balance' }}
+                        className={`${activeLyricFontClass} pt-1 block ${sizeSpec.backing} text-white/85 drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]`}
+                        style={{ textWrap: 'pretty' }}
                       >
                         {lyrics.mode === 'word' && line.backingWords && line.backingWords.length > 0
                           ? renderWords(line.backingWords, idx, 'b')

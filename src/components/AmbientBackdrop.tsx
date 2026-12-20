@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PerformanceTier } from '../types/music';
 import { resolveArtworkSrc } from '../utils/apiBase';
+import { extractNaturalCoverColors } from '../utils/lyricsRedesignHelpers';
 
 interface AmbientBackdropProps {
   artworkUrl?: string;
@@ -10,160 +11,79 @@ interface AmbientBackdropProps {
   isPlaying?: boolean;
 }
 
-interface BackdropLayerPair {
-  primary: string;
-  warped: string | null;
-  palette: Array<[number, number, number]>;
-}
-
-const DEFAULT_AURA =
-  'radial-gradient(circle at 26% 24%, #2e1525 0%, #12101a 54%, #060609 100%)';
-
-const DARK_SCRIM =
-  'radial-gradient(ellipse 90% 86% at 45% 46%, rgba(4,5,8,0.16) 18%, rgba(3,4,7,0.62) 100%), linear-gradient(180deg, rgba(4,5,8,0.34) 0%, rgba(4,5,8,0.14) 46%, rgba(3,4,7,0.66) 100%)';
-
-const DEFAULT_PALETTE: Array<[number, number, number]> = [
-  [244, 114, 182],
-  [251, 191, 36],
-  [167, 139, 250],
+const DEFAULT_NATURAL_ORBS: [string, string, string] = [
+  'rgb(72, 58, 92)',
+  'rgb(48, 66, 94)',
+  'rgb(86, 54, 72)',
 ];
 
 /**
- * Living Blurred Album Artwork Backdrop:
- * - Scales canvas resolution, blur passes, and GPU mesh drift layers automatically
- *   across device hardware tiers ('high' | 'balanced' | 'lite').
+ * Dynamic Blurred Cover Art Backdrop:
+ * - Scales the active cover artwork full-screen with blur(70px) brightness(0.45) + gentle 20s slow zoom
+ * - Extracts 3 natural dominant colors from the cover art (no oversaturated neon clamping)
+ * - Renders 3 GPU-accelerated floating color orbs (350px-450px, blur-[90px], opacity-40) via translate3d
  */
 export const AmbientBackdrop: React.FC<AmbientBackdropProps> = React.memo(
-  ({ artworkUrl, batterySaver = false, performanceTier = 'high', isVisible = true, isPlaying = true }) => {
-    const [layers, setLayers] = useState<[BackdropLayerPair | null, BackdropLayerPair | null]>([
-      null,
-      null,
-    ]);
-    const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  ({
+    artworkUrl,
+    batterySaver = false,
+    performanceTier = 'high',
+    isVisible = true,
+    isPlaying = true,
+  }) => {
+    const [orbColors, setOrbColors] = useState<[string, string, string]>(DEFAULT_NATURAL_ORBS);
+    const [artLoaded, setArtLoaded] = useState(false);
+    const paletteCacheRef = useRef<Map<string, [string, string, string]>>(new Map());
+    const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    const pass1CanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const primaryCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const warpedCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const activeSlotRef = useRef<0 | 1>(0);
-    const paletteRef = useRef<Array<[number, number, number]>>(DEFAULT_PALETTE);
+    const resolvedSrc = artworkUrl ? resolveArtworkSrc(artworkUrl) : '';
 
     useEffect(() => {
-      if (batterySaver || !artworkUrl) return;
+      setArtLoaded(false);
+      if (batterySaver || !artworkUrl || !resolvedSrc) {
+        setOrbColors(DEFAULT_NATURAL_ORBS);
+        return;
+      }
+
+      const cached = paletteCacheRef.current.get(artworkUrl);
+      if (cached) {
+        setOrbColors(cached);
+        return;
+      }
 
       let cancelled = false;
-      const proxied = resolveArtworkSrc(artworkUrl);
-
       const img = new Image();
       img.crossOrigin = 'anonymous';
-
-      const primarySize = performanceTier === 'lite' ? 96 : performanceTier === 'balanced' ? 192 : 320;
-      const blurPx = performanceTier === 'lite' ? 8 : performanceTier === 'balanced' ? 11 : 14;
-      const sampleDim = performanceTier === 'lite' ? 72 : 144;
-      const includeWarpedMesh = performanceTier === 'high';
 
       img.onload = () => {
         if (cancelled) return;
         try {
-          if (!pass1CanvasRef.current) {
-            pass1CanvasRef.current = document.createElement('canvas');
+          if (!sampleCanvasRef.current) {
+            sampleCanvasRef.current = document.createElement('canvas');
           }
-          const p1 = pass1CanvasRef.current;
-          p1.width = sampleDim;
-          p1.height = sampleDim;
-          const p1Ctx = p1.getContext('2d');
-          if (!p1Ctx) return;
-          p1Ctx.imageSmoothingEnabled = true;
-          p1Ctx.imageSmoothingQuality = performanceTier === 'lite' ? 'medium' : 'high';
-          p1Ctx.clearRect(0, 0, sampleDim, sampleDim);
-          p1Ctx.drawImage(img, 0, 0, sampleDim, sampleDim);
+          const canvas = sampleCanvasRef.current;
+          const dim = 32;
+          canvas.width = dim;
+          canvas.height = dim;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
 
-          const sampled: Array<[number, number, number]> = [];
-          try {
-            const sampleData = p1Ctx.getImageData(0, 0, sampleDim, sampleDim).data;
-            const coords = [
-              [Math.floor(sampleDim * 0.16), Math.floor(sampleDim * 0.16)],
-              [Math.floor(sampleDim * 0.8), Math.floor(sampleDim * 0.25)],
-              [Math.floor(sampleDim * 0.5), Math.floor(sampleDim * 0.75)],
-            ];
-            for (const [cx, cy] of coords) {
-              const offset = (cy * sampleDim + cx) * 4;
-              const r = Math.min(255, sampleData[offset] + 45);
-              const g = Math.min(255, sampleData[offset + 1] + 45);
-              const b = Math.min(255, sampleData[offset + 2] + 45);
-              sampled.push([r, g, b]);
-            }
-          } catch {
-            // ignore
-          }
-          const palette = sampled.length === 3 ? sampled : DEFAULT_PALETTE;
-          paletteRef.current = palette;
+          ctx.clearRect(0, 0, dim, dim);
+          ctx.drawImage(img, 0, 0, dim, dim);
+          const { data } = ctx.getImageData(0, 0, dim, dim);
+          const natural = extractNaturalCoverColors(data);
 
-          if (!primaryCanvasRef.current) {
-            primaryCanvasRef.current = document.createElement('canvas');
-          }
-          const c1 = primaryCanvasRef.current;
-          c1.width = primarySize;
-          c1.height = primarySize;
-          const ctx1 = c1.getContext('2d');
-          if (!ctx1) return;
-
-          const pad = Math.round(primarySize * 0.08);
-          ctx1.clearRect(0, 0, primarySize, primarySize);
-          ctx1.fillStyle = '#07070b';
-          ctx1.fillRect(0, 0, primarySize, primarySize);
-          ctx1.save();
-          ctx1.imageSmoothingEnabled = true;
-          ctx1.imageSmoothingQuality = performanceTier === 'lite' ? 'medium' : 'high';
-          if ('filter' in ctx1) {
-            ctx1.filter = `blur(${blurPx}px) saturate(1.26) brightness(0.78)`;
-          }
-          ctx1.drawImage(p1, -pad, -pad, primarySize + pad * 2, primarySize + pad * 2);
-          ctx1.restore();
-
-          ctx1.fillStyle = 'rgba(5, 6, 10, 0.2)';
-          ctx1.fillRect(0, 0, primarySize, primarySize);
-
-          let warpedUrl: string | null = null;
-          if (includeWarpedMesh) {
-            if (!warpedCanvasRef.current) {
-              warpedCanvasRef.current = document.createElement('canvas');
-            }
-            const c2 = warpedCanvasRef.current;
-            c2.width = 256;
-            c2.height = 256;
-            const ctx2 = c2.getContext('2d');
-            if (ctx2) {
-              ctx2.clearRect(0, 0, 256, 256);
-              ctx2.save();
-              ctx2.translate(128, 128);
-              ctx2.rotate(-0.35);
-              ctx2.scale(-1, 1);
-              ctx2.imageSmoothingEnabled = true;
-              ctx2.imageSmoothingQuality = 'high';
-              if ('filter' in ctx2) {
-                ctx2.filter = 'blur(20px) saturate(1.34) brightness(0.74)';
-              }
-              ctx2.drawImage(p1, -156, -156, 312, 312);
-              ctx2.restore();
-              warpedUrl = c2.toDataURL('image/jpeg', 0.85);
-            }
+          paletteCacheRef.current.set(artworkUrl, natural);
+          if (paletteCacheRef.current.size > 120) {
+            const firstKey = paletteCacheRef.current.keys().next().value;
+            if (firstKey) paletteCacheRef.current.delete(firstKey);
           }
 
-          const primaryUrl = c1.toDataURL('image/jpeg', performanceTier === 'lite' ? 0.78 : 0.88);
-          const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
-          activeSlotRef.current = nextSlot;
-
-          setLayers((prev) => {
-            const updated: [BackdropLayerPair | null, BackdropLayerPair | null] = [...prev] as [
-              BackdropLayerPair | null,
-              BackdropLayerPair | null,
-            ];
-            updated[nextSlot] = { primary: primaryUrl, warped: warpedUrl, palette };
-            return updated;
-          });
-          setActiveSlot(nextSlot);
+          if (!cancelled) {
+            setOrbColors(natural);
+          }
         } catch {
-          // ignore
+          // Keep smooth default tones on tainted canvas
         } finally {
           img.onload = null;
           img.onerror = null;
@@ -177,7 +97,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = React.memo(
         img.src = '';
       };
 
-      img.src = proxied;
+      img.src = resolvedSrc;
 
       return () => {
         cancelled = true;
@@ -185,74 +105,94 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = React.memo(
         img.onerror = null;
         img.src = '';
       };
-    }, [artworkUrl, batterySaver, performanceTier]);
+    }, [artworkUrl, resolvedSrc, batterySaver]);
 
     if (batterySaver) {
-      return <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 bg-black" />;
+      return (
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 bg-[#09090c]" />
+      );
     }
 
     const isStaticLite = performanceTier === 'lite';
-    const shouldDrift = !isStaticLite && isVisible && isPlaying;
-    const playState: React.CSSProperties = isStaticLite
+    const shouldAnimate = !isStaticLite && isVisible && isPlaying;
+    const playStateStyle: React.CSSProperties = isStaticLite
       ? { animation: 'none' }
-      : { animationPlayState: shouldDrift ? 'running' : 'paused' };
+      : { animationPlayState: shouldAnimate ? 'running' : 'paused' };
 
     return (
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#060609]"
-        style={{ backgroundImage: DEFAULT_AURA }}
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#09090c]"
       >
-        {layers[0] && (
-          <div
-            className="absolute inset-0 will-change-[opacity]"
+        {/* Blurred Cover Artwork Base with subtle slow zoom */}
+        {resolvedSrc && (
+          <img
+            key={resolvedSrc}
+            src={resolvedSrc}
+            alt=""
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onLoad={() => setArtLoaded(true)}
+            className={`inset-0 w-full h-full object-cover scale-125 transition-opacity duration-700 ${
+              isStaticLite ? '' : 'cover-art-slow-zoom'
+            } ${artLoaded ? 'opacity-100' : 'opacity-0'}`}
             style={{
-              opacity: activeSlot === 0 ? 1 : 0,
-              transition: 'opacity 0.95s ease',
+              position: 'absolute',
+              filter: 'blur(75px) brightness(0.56) saturate(1.22)',
+              ...playStateStyle,
             }}
-          >
-            <div
-              className={`ambient-layer ${isStaticLite ? '' : 'ambient-drift-a'} absolute inset-[-22%] bg-cover bg-center will-change-transform`}
-              style={{ backgroundImage: `url(${layers[0].primary})`, ...playState }}
-            />
-            {layers[0].warped && (
-              <div
-                className="ambient-layer ambient-drift-mesh absolute inset-[-24%] bg-cover bg-center will-change-transform"
-                style={{
-                  backgroundImage: `url(${layers[0].warped})`,
-                  opacity: 0.45,
-                  ...playState,
-                }}
-              />
-            )}
-          </div>
-        )}
-        {layers[1] && (
-          <div
-            className="absolute inset-0 will-change-[opacity]"
-            style={{
-              opacity: activeSlot === 1 ? 1 : 0,
-              transition: 'opacity 0.95s ease',
-            }}
-          >
-            <div
-              className={`ambient-layer ${isStaticLite ? '' : 'ambient-drift-b'} absolute inset-[-22%] bg-cover bg-center will-change-transform`}
-              style={{ backgroundImage: `url(${layers[1].primary})`, ...playState }}
-            />
-            {layers[1].warped && (
-              <div
-                className="ambient-layer ambient-drift-mesh absolute inset-[-24%] bg-cover bg-center will-change-transform"
-                style={{
-                  backgroundImage: `url(${layers[1].warped})`,
-                  opacity: 0.45,
-                  ...playState,
-                }}
-              />
-            )}
-          </div>
+          />
         )}
 
-        <div className="absolute inset-0" style={{ background: DARK_SCRIM }} />
+        {/* Fallback subtle base tint while cover image settles */}
+        <div
+          className="absolute inset-0 transition-opacity duration-700"
+          style={{
+            opacity: artLoaded && resolvedSrc ? 0.16 : 0.85,
+            background: `radial-gradient(circle at 50% 45%, ${orbColors[0]} 0%, #09090c 78%)`,
+          }}
+        />
+
+        {/* 3 Large GPU-Composited Floating Orbs from Natural Cover Colors */}
+        <div className="absolute inset-0 overflow-hidden">
+          <div
+            className={`${isStaticLite ? '' : 'cover-orb-1'} absolute top-[8%] left-[10%] h-[360px] w-[360px] sm:h-[440px] sm:w-[440px] rounded-full blur-[90px] opacity-40`}
+            style={{
+              backgroundColor: orbColors[0],
+              transition: 'background-color 1.1s ease',
+              ...playStateStyle,
+            }}
+          />
+
+          <div
+            className={`${isStaticLite ? '' : 'cover-orb-2'} absolute top-[26%] right-[8%] h-[350px] w-[350px] sm:h-[420px] sm:w-[420px] rounded-full blur-[90px] opacity-40`}
+            style={{
+              backgroundColor: orbColors[1],
+              transition: 'background-color 1.1s ease',
+              ...playStateStyle,
+            }}
+          />
+
+          {!isStaticLite && (
+            <div
+              className="cover-orb-3 absolute bottom-[6%] left-[24%] h-[380px] w-[380px] sm:h-[450px] sm:w-[450px] rounded-full blur-[90px] opacity-40"
+              style={{
+                backgroundColor: orbColors[2],
+                transition: 'background-color 1.1s ease',
+                ...playStateStyle,
+              }}
+            />
+          )}
+        </div>
+
+        {/* Soft contrast scrim preserving rich cover color depth while keeping lyrics crisp */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 98% 92% at 50% 48%, rgba(9,9,12,0.06) 38%, rgba(9,9,12,0.34) 100%)',
+          }}
+        />
       </div>
     );
   }

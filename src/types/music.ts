@@ -13,6 +13,7 @@ export interface TrackItem {
   fallbackQuery: string;
   trackNumber?: number;
   explicit?: boolean;
+  genre?: string;
 }
 
 export interface LyricWord {
